@@ -240,7 +240,7 @@ class StudentService:
         current_minutes_today = now_campus.hour * 60 + now_campus.minute
         campus_date = now_campus.date()
 
-        # Fetch timetable slots for this section and day
+        # Fetch published timetable slots for this section and day
         timetable_stmt = text("""
             SELECT ts.id as slot_id, lower(ts.slot_minutes) as start_min, upper(ts.slot_minutes) as end_min,
                    sub.code as subject_code, sub.name as subject_name,
@@ -248,12 +248,15 @@ class StudentService:
                    u_fac.full_name as faculty_name,
                    cs.id as class_session_id, cs.status as session_status
             FROM timetable_slots ts
+            JOIN timetable_versions tv ON tv.id = ts.timetable_version_id
             JOIN subjects sub ON sub.id = ts.subject_id
             JOIN classrooms cr ON cr.id = ts.room_id
             JOIN faculty_profiles fp ON fp.id = ts.faculty_id
             JOIN users u_fac ON u_fac.id = fp.user_id
             LEFT JOIN class_sessions cs ON cs.timetable_slot_id = ts.id AND cs.session_date = :campus_date
-            WHERE ts.section_id = :sec_id AND ts.day_of_week = :day_name
+            WHERE ts.section_id = :sec_id
+              AND ts.day_of_week = :day_name
+              AND tv.approval_status = 'PUBLISHED'
             ORDER BY ts.slot_minutes ASC
         """)
         tt_res = await session.execute(

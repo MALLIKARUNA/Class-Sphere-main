@@ -27,7 +27,8 @@ from app.schemas.face_identification import (
     ClassroomFaceIdentificationResponse,
     IdentificationStatusResponse,
 )
-from app.services import dispute_service, portal_service
+from app.schemas.timetable import FacultyWeeklyTimetableResponse
+from app.services import dispute_service, portal_service, timetable_service
 from app.services.classroom_identification_service import classroom_identification_service
 from app.services.yolo_face_detector import yolo_face_detector
 
@@ -46,6 +47,18 @@ async def today_classes(
     session: AsyncSession = Depends(get_authenticated_db_session),
 ) -> Dict[str, Any]:
     return await portal_service.faculty_today_classes(session, user)
+
+
+@router.get(
+    "/timetable",
+    response_model=FacultyWeeklyTimetableResponse,
+    summary="Read-only weekly published timetable assigned to the authenticated faculty member",
+)
+async def weekly_timetable(
+    user: AuthenticatedUser = Depends(require_staff),
+    session: AsyncSession = Depends(get_authenticated_db_session),
+) -> FacultyWeeklyTimetableResponse:
+    return await timetable_service.get_faculty_weekly_timetable(session=session, user=user)
 
 
 @router.get("/dashboard", summary="Faculty dashboard")

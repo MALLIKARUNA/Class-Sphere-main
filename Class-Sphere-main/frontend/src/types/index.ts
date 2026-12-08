@@ -450,6 +450,149 @@ export interface DisputeReviewResponse {
   audit_recorded: boolean;
 }
 
+export type TimetableDayOfWeek =
+  | 'MONDAY'
+  | 'TUESDAY'
+  | 'WEDNESDAY'
+  | 'THURSDAY'
+  | 'FRIDAY'
+  | 'SATURDAY';
+
+export type TimetableApprovalStatus =
+  | 'DRAFT'
+  | 'SUBMITTED'
+  | 'REJECTED'
+  | 'PUBLISHED'
+  | 'ARCHIVED';
+
+export type TimetableTargetStatus =
+  | 'DRAFT'
+  | 'SUBMITTED'
+  | 'REJECTED'
+  | 'ARCHIVED';
+
+export interface TimetableVersionSummary {
+  id: string;
+  version_number: number;
+  academic_term: string;
+  approval_status: TimetableApprovalStatus | string;
+  published_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  created_by_user_id?: string | null;
+  created_by_name?: string | null;
+  slot_count: number;
+  is_editable: boolean;
+}
+
+export interface TimetableSlotItem {
+  id: string;
+  timetable_version_id: string;
+  day_of_week: TimetableDayOfWeek | string;
+  day_index: number;
+  start_minute: number;
+  end_minute: number;
+  start_time: string;
+  end_time: string;
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  section_id: string;
+  section_name: string;
+  room_id: string;
+  room_number: string;
+  building: string;
+  faculty_id: string;
+  faculty_name: string;
+  employee_code: string;
+}
+
+export interface CatalogFacultyItem {
+  id: string;
+  full_name: string;
+  employee_code: string;
+  designation: string;
+  max_weekly_hours: number;
+  is_active: boolean;
+}
+
+export interface CatalogClassroomItem {
+  id: string;
+  room_number: string;
+  building: string;
+  floor: number;
+  desk_capacity: number;
+  has_camera: boolean;
+  is_active: boolean;
+}
+
+export interface CatalogSubjectItem {
+  id: string;
+  code: string;
+  name: string;
+  credits: number;
+}
+
+export interface CatalogSectionItem {
+  id: string;
+  name: string;
+  batch_name: string;
+}
+
+export interface TimetableCatalog {
+  faculty: CatalogFacultyItem[];
+  classrooms: CatalogClassroomItem[];
+  subjects: CatalogSubjectItem[];
+  sections: CatalogSectionItem[];
+}
+
+export interface HodTimetableWorkspaceResponse {
+  versions: TimetableVersionSummary[];
+  selected_version?: TimetableVersionSummary | null;
+  slots: TimetableSlotItem[];
+  catalog: TimetableCatalog;
+}
+
+export interface TimetableSlotWritePayload {
+  faculty_id: string;
+  room_id: string;
+  subject_id: string;
+  section_id: string;
+  day_of_week: TimetableDayOfWeek;
+  start_minute: number;
+  end_minute: number;
+}
+
+export interface TimetableSlotConflictItem {
+  conflict_type: 'FACULTY' | 'ROOM' | 'SECTION' | string;
+  conflicting_slot_id: string;
+  day_of_week: string;
+  start_minute: number;
+  end_minute: number;
+  start_time: string;
+  end_time: string;
+  subject_code: string;
+  subject_name: string;
+  section_name: string;
+  room_number: string;
+  faculty_name: string;
+}
+
+export interface PublishTimetableResponse {
+  published_version: TimetableVersionSummary;
+  archived_prior_version_id?: string | null;
+  audit_block_index: number;
+  audit_ledger_hash: string;
+}
+
+export interface FacultyWeeklyTimetableResponse {
+  faculty: CatalogFacultyItem;
+  published_version?: TimetableVersionSummary | null;
+  slots: TimetableSlotItem[];
+  slot_count: number;
+  total_weekly_minutes: number;
+}
+
 export interface StudentActivityTelemetryItem {
   event_code: 'PHONE' | 'TALKING' | 'HEAD_DOWN' | 'NOTE_PASSING' | 'OUT_OF_SEAT' | string;
   event_timestamp: string;
@@ -674,4 +817,162 @@ export interface ClassroomFaceIdentificationResponse {
   detections: IdentifiedClassroomFace[];
   note: string;
 }
+
+export interface AdminInstitutionProfile {
+  id: string;
+  code: string;
+  name: string;
+  domain: string | null;
+  timezone: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export interface AdminDepartmentSummary {
+  id: string;
+  institution_id: string;
+  code: string;
+  name: string;
+  is_active: boolean;
+  users_count: number;
+  active_users_count: number;
+  hod_count: number;
+  faculty_count: number;
+  student_count: number;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export interface AdminDepartmentListResponse {
+  departments: AdminDepartmentSummary[];
+  total_count: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export interface AdminDepartmentAuditSummary {
+  block_index: number;
+  payload_hash: string;
+  ledger_hash: string;
+  previous_hash: string;
+  endorsed_by: string;
+  event: string | null;
+  report_metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AdminDepartmentDetailResponse extends AdminDepartmentSummary {
+  batches_count: number;
+  sections_count: number;
+  subjects_count: number;
+  classrooms_count: number;
+  faculty_profiles_count: number;
+  student_profiles_count: number;
+  audit_blocks_count: number;
+  audit_chain_valid: boolean;
+  recent_audits: AdminDepartmentAuditSummary[];
+}
+
+export interface AdminDepartmentMutationResponse extends AdminDepartmentSummary {
+  audit_block_index: number | null;
+  audit_ledger_hash: string | null;
+}
+
+export interface AdminDepartmentCreatePayload {
+  code: string;
+  name: string;
+  is_active?: boolean;
+}
+
+export interface AdminDepartmentUpdatePayload {
+  code?: string;
+  name?: string;
+  is_active?: boolean;
+}
+
+export interface AdminUserFacultyProfileSummary {
+  id: string;
+  department_id: string;
+  employee_code: string;
+  designation: string;
+  max_weekly_hours: number;
+  is_active: boolean;
+}
+
+export interface AdminUserStudentProfileSummary {
+  id: string;
+  department_id: string;
+  section_id: string;
+  section_name: string | null;
+  batch_name: string | null;
+  roll_number: string;
+  enrollment_number: string;
+  academic_status: string;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  institution_id: string;
+  department_id: string | null;
+  department_code: string | null;
+  department_name: string | null;
+  email: string;
+  full_name: string;
+  roles: Role[];
+  is_active: boolean;
+  is_demo_fixture: boolean;
+  academic_profile_mode: 'NOT_APPLICABLE' | 'DEFERRED_TO_STAGE5';
+  created_at: string;
+  updated_at: string | null;
+}
+
+export interface AdminUserListResponse {
+  users: AdminUserSummary[];
+  total_count: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export interface AdminUserDetailResponse extends AdminUserSummary {
+  faculty_profile: AdminUserFacultyProfileSummary | null;
+  student_profile: AdminUserStudentProfileSummary | null;
+  profile_provisioning_status:
+    | 'NOT_APPLICABLE_ADMIN'
+    | 'PROVISIONED'
+    | 'NOT_PROVISIONED_STAGE5';
+}
+
+export interface AdminUserMutationResponse extends AdminUserSummary {
+  audit_block_index: number | null;
+  audit_ledger_hash: string | null;
+  audit_recorded: boolean;
+  audit_note: string | null;
+}
+
+export interface AdminUserCreatePayload {
+  email: string;
+  full_name: string;
+  password: string;
+  roles: Role[];
+  department_id?: string | null;
+  is_active?: boolean;
+}
+
+export interface AdminUserUpdatePayload {
+  email?: string;
+  full_name?: string;
+  department_id?: string | null;
+  is_active?: boolean;
+}
+
+export interface AdminUserRolesUpdatePayload {
+  roles: Role[];
+  department_id?: string | null;
+}
+
+export interface AdminUserPasswordResetPayload {
+  new_password: string;
+}
+
 

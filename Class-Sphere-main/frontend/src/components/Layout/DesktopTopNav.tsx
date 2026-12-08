@@ -532,6 +532,36 @@ export const DesktopTopNav: React.FC = () => {
       );
     }
 
+    if (role === 'ADMIN') {
+      const adminLinks = [
+        { to: '/admin/dashboard', label: 'Dashboard' },
+        { to: '/admin/departments', label: 'Departments' },
+        { to: '/admin/users', label: 'Users' },
+        { to: '/admin/academics', label: 'Academics' },
+        { to: '/admin/audit', label: 'Audit' },
+      ];
+      return (
+        <div className="flex items-center gap-1">
+          {adminLinks.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              className={({ isActive }) =>
+                clsx(
+                  'px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 focus-ring',
+                  isActive
+                    ? 'bg-teal/15 text-teal border border-teal/30 shadow-sm'
+                    : 'text-text-secondary hover:text-text-primary hover:bg-surface-raised'
+                )
+              }
+            >
+              {item.label}
+            </NavLink>
+          ))}
+        </div>
+      );
+    }
+
     return null;
   };
 

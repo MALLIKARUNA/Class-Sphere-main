@@ -16,6 +16,7 @@ import {
   Building,
 } from 'lucide-react';
 import { useAuth, DEMO_PERSONAS } from '../../context/AuthContext';
+import { getDashboardRouteForRole } from '../../utils/roleRouting';
 import { Role } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -66,10 +67,7 @@ export const LoginPage: React.FC = () => {
         institutionCode.trim(),
         selectedRole || undefined
       );
-      if (user.role === 'STUDENT') navigate('/student/overview');
-      else if (user.role === 'FACULTY') navigate('/faculty/overview');
-      else if (user.role === 'HOD') navigate('/hod/overview');
-      else navigate('/student/overview');
+      navigate(getDashboardRouteForRole(user.role));
     } catch (err: any) {
       const errCode = err.response?.data?.error?.code;
       const errDetails = err.response?.data?.error?.details;
@@ -113,10 +111,7 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     try {
       const authenticatedUser = await loginAsDemoPersona(roleKey);
-      if (authenticatedUser.role === 'STUDENT') navigate('/student/overview');
-      else if (authenticatedUser.role === 'FACULTY') navigate('/faculty/overview');
-      else if (authenticatedUser.role === 'HOD') navigate('/hod/overview');
-      else navigate('/student/overview');
+      navigate(getDashboardRouteForRole(authenticatedUser.role));
     } catch (err: any) {
       setErrorMessage(
         formatAuthError(

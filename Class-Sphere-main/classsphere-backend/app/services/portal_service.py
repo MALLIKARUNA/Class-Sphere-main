@@ -1202,7 +1202,10 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
                COUNT(DISTINCT ts.id) AS weekly_slots
         FROM faculty_profiles fp
         JOIN users u ON u.id = fp.user_id
-        LEFT JOIN timetable_slots ts ON ts.faculty_id = fp.id
+        LEFT JOIN timetable_slots ts ON ts.faculty_id = fp.id AND EXISTS (
+            SELECT 1 FROM timetable_versions tv
+            WHERE tv.id = ts.timetable_version_id AND tv.approval_status = 'PUBLISHED'
+        )
         LEFT JOIN class_sessions cs ON cs.actual_faculty_id = fp.id
         GROUP BY fp.id, u.full_name, fp.employee_code, fp.designation, fp.max_weekly_hours
         ORDER BY u.full_name
@@ -1311,7 +1314,10 @@ async def hod_faculty_overview(session: AsyncSession, user: AuthenticatedUser) -
                array_agg(DISTINCT subj.code) AS subject_codes
         FROM faculty_profiles fp
         JOIN users u ON u.id = fp.user_id
-        LEFT JOIN timetable_slots ts ON ts.faculty_id = fp.id
+        LEFT JOIN timetable_slots ts ON ts.faculty_id = fp.id AND EXISTS (
+            SELECT 1 FROM timetable_versions tv
+            WHERE tv.id = ts.timetable_version_id AND tv.approval_status = 'PUBLISHED'
+        )
         LEFT JOIN subjects subj ON subj.id = ts.subject_id
         LEFT JOIN class_sessions cs ON cs.actual_faculty_id = fp.id
         LEFT JOIN attendance_sessions att ON att.class_session_id = cs.id
@@ -1490,7 +1496,7 @@ async def hod_timetable(session: AsyncSession, user: AuthenticatedUser) -> Dict[
         """
         SELECT id, version_number, academic_term, approval_status, published_at, created_at
         FROM timetable_versions
-        ORDER BY version_number DESC
+        ORDER BY version_number DESC, created_at DESC
         """,
         {},
     )

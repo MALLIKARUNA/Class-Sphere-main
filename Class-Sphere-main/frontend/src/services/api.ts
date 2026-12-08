@@ -1,5 +1,18 @@
 import axios from 'axios';
 import {
+  AdminDepartmentCreatePayload,
+  AdminDepartmentDetailResponse,
+  AdminDepartmentListResponse,
+  AdminDepartmentMutationResponse,
+  AdminDepartmentUpdatePayload,
+  AdminInstitutionProfile,
+  AdminUserCreatePayload,
+  AdminUserDetailResponse,
+  AdminUserListResponse,
+  AdminUserMutationResponse,
+  AdminUserPasswordResetPayload,
+  AdminUserRolesUpdatePayload,
+  AdminUserUpdatePayload,
   AuthResponse,
   ClassroomFaceDetectionResponse,
   ClassroomFaceIdentificationResponse,
@@ -8,11 +21,19 @@ import {
   DisputeStatus,
   FaceRegistrationDeleteResponse,
   FaceRegistrationStatusResponse,
+  FacultyWeeklyTimetableResponse,
+  HodTimetableWorkspaceResponse,
   IdentificationStatusResponse,
   NotificationListResponse,
+  PublishTimetableResponse,
+  Role,
   StaffDisputeDetailResponse,
   StaffDisputeListResponse,
   StudentActivityComparisonResponse,
+  TimetableSlotItem,
+  TimetableSlotWritePayload,
+  TimetableTargetStatus,
+  TimetableVersionSummary,
   StudentActivityDetailResponse,
   StudentAttendanceHistoryFilters,
   StudentAttendanceHistoryResponse,
@@ -509,6 +530,10 @@ export const facultyApi = {
     }>('/faculty/today-classes');
     return res.data;
   },
+  getWeeklyTimetable: async (): Promise<FacultyWeeklyTimetableResponse> => {
+    const res = await api.get<FacultyWeeklyTimetableResponse>('/faculty/timetable');
+    return res.data;
+  },
   getDashboard: async () => {
     const res = await api.get<FacultyOverviewData>('/faculty/dashboard');
     return res.data;
@@ -763,6 +788,70 @@ export const hodApi = {
     }>('/hod/timetable');
     return res.data;
   },
+  getTimetableWorkspace: async (versionId?: string): Promise<HodTimetableWorkspaceResponse> => {
+    const res = await api.get<HodTimetableWorkspaceResponse>('/hod/timetable/workspace', {
+      params: versionId ? { version_id: versionId } : undefined,
+    });
+    return res.data;
+  },
+  createTimetableVersion: async (payload: {
+    academic_term: string;
+    clone_from_version_id?: string | null;
+  }): Promise<TimetableVersionSummary> => {
+    const res = await api.post<TimetableVersionSummary>('/hod/timetable/versions', payload);
+    return res.data;
+  },
+  transitionTimetableVersionStatus: async (
+    versionId: string,
+    status: TimetableTargetStatus,
+    notes?: string
+  ): Promise<TimetableVersionSummary> => {
+    const res = await api.post<TimetableVersionSummary>(
+      `/hod/timetable/versions/${versionId}/status`,
+      { status, notes: notes || null }
+    );
+    return res.data;
+  },
+  publishTimetableVersion: async (
+    versionId: string,
+    notes?: string
+  ): Promise<PublishTimetableResponse> => {
+    const res = await api.post<PublishTimetableResponse>(
+      `/hod/timetable/versions/${versionId}/publish`,
+      { notes: notes || null }
+    );
+    return res.data;
+  },
+  createTimetableSlot: async (
+    versionId: string,
+    payload: TimetableSlotWritePayload
+  ): Promise<TimetableSlotItem> => {
+    const res = await api.post<TimetableSlotItem>(
+      `/hod/timetable/versions/${versionId}/slots`,
+      payload
+    );
+    return res.data;
+  },
+  updateTimetableSlot: async (
+    versionId: string,
+    slotId: string,
+    payload: TimetableSlotWritePayload
+  ): Promise<TimetableSlotItem> => {
+    const res = await api.put<TimetableSlotItem>(
+      `/hod/timetable/versions/${versionId}/slots/${slotId}`,
+      payload
+    );
+    return res.data;
+  },
+  deleteTimetableSlot: async (
+    versionId: string,
+    slotId: string
+  ): Promise<{ deleted: boolean; slot_id: string; version_id: string }> => {
+    const res = await api.delete<{ deleted: boolean; slot_id: string; version_id: string }>(
+      `/hod/timetable/versions/${versionId}/slots/${slotId}`
+    );
+    return res.data;
+  },
   getDisputes: async (params?: {
     status?: DisputeStatus;
     session_id?: string;
@@ -867,6 +956,112 @@ export const faceRegistrationApi = {
   },
   deleteRegistration: async (): Promise<FaceRegistrationDeleteResponse> => {
     const res = await api.delete<FaceRegistrationDeleteResponse>('/students/face-registration');
+    return res.data;
+  },
+};
+
+/* ------------------------------------------------------------------------- */
+/* Institution Admin (Stage 1 foundation & Stage 3 Department Management)     */
+/* ------------------------------------------------------------------------- */
+
+export const adminApi = {
+  getInstitution: async (): Promise<AdminInstitutionProfile> => {
+    const res = await api.get<AdminInstitutionProfile>('/admin/institution');
+    return res.data;
+  },
+  listDepartments: async (params?: {
+    search?: string;
+    is_active?: boolean;
+  }): Promise<AdminDepartmentListResponse> => {
+    const cleanedParams: Record<string, string | boolean> = {};
+    if (params?.search?.trim()) {
+      cleanedParams.search = params.search.trim();
+    }
+    if (typeof params?.is_active === 'boolean') {
+      cleanedParams.is_active = params.is_active;
+    }
+    const res = await api.get<AdminDepartmentListResponse>('/admin/departments', {
+      params: cleanedParams,
+    });
+    return res.data;
+  },
+  getDepartment: async (departmentId: string): Promise<AdminDepartmentDetailResponse> => {
+    const res = await api.get<AdminDepartmentDetailResponse>(`/admin/departments/${departmentId}`);
+    return res.data;
+  },
+  createDepartment: async (
+    payload: AdminDepartmentCreatePayload
+  ): Promise<AdminDepartmentMutationResponse> => {
+    const res = await api.post<AdminDepartmentMutationResponse>('/admin/departments', payload);
+    return res.data;
+  },
+  updateDepartment: async (
+    departmentId: string,
+    payload: AdminDepartmentUpdatePayload
+  ): Promise<AdminDepartmentMutationResponse> => {
+    const res = await api.patch<AdminDepartmentMutationResponse>(
+      `/admin/departments/${departmentId}`,
+      payload
+    );
+    return res.data;
+  },
+  listUsers: async (params?: {
+    search?: string;
+    role?: Role;
+    department_id?: string;
+    is_active?: boolean;
+  }): Promise<AdminUserListResponse> => {
+    const cleanedParams: Record<string, string | boolean> = {};
+    if (params?.search?.trim()) {
+      cleanedParams.search = params.search.trim();
+    }
+    if (params?.role) {
+      cleanedParams.role = params.role;
+    }
+    if (params?.department_id) {
+      cleanedParams.department_id = params.department_id;
+    }
+    if (typeof params?.is_active === 'boolean') {
+      cleanedParams.is_active = params.is_active;
+    }
+    const res = await api.get<AdminUserListResponse>('/admin/users', {
+      params: cleanedParams,
+    });
+    return res.data;
+  },
+  getUser: async (userId: string): Promise<AdminUserDetailResponse> => {
+    const res = await api.get<AdminUserDetailResponse>(`/admin/users/${userId}`);
+    return res.data;
+  },
+  createUser: async (payload: AdminUserCreatePayload): Promise<AdminUserMutationResponse> => {
+    const res = await api.post<AdminUserMutationResponse>('/admin/users', payload);
+    return res.data;
+  },
+  updateUser: async (
+    userId: string,
+    payload: AdminUserUpdatePayload
+  ): Promise<AdminUserMutationResponse> => {
+    const res = await api.patch<AdminUserMutationResponse>(`/admin/users/${userId}`, payload);
+    return res.data;
+  },
+  updateUserRoles: async (
+    userId: string,
+    payload: AdminUserRolesUpdatePayload
+  ): Promise<AdminUserMutationResponse> => {
+    const res = await api.put<AdminUserMutationResponse>(
+      `/admin/users/${userId}/roles`,
+      payload
+    );
+    return res.data;
+  },
+  resetUserPassword: async (
+    userId: string,
+    payload: AdminUserPasswordResetPayload
+  ): Promise<AdminUserMutationResponse> => {
+    const res = await api.post<AdminUserMutationResponse>(
+      `/admin/users/${userId}/reset-password`,
+      payload
+    );
     return res.data;
   },
 };

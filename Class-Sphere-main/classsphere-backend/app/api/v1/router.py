@@ -3,6 +3,7 @@ API v1 Router aggregation.
 """
 from fastapi import APIRouter
 from app.api.v1.endpoints import (
+    admin,
     auth,
     face_registration,
     faculty,
@@ -29,3 +30,6 @@ api_v1_router.include_router(notifications.router)
 api_v1_router.include_router(faculty.router)
 api_v1_router.include_router(hod.router)
 api_v1_router.include_router(incidents.router)
+
+# Administrative management
+api_v1_router.include_router(admin.router)

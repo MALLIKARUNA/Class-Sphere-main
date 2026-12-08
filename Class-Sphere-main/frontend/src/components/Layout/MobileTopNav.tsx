@@ -82,6 +82,15 @@ export const MobileTopNav: React.FC = () => {
         { label: 'Department Emergency SOS', to: '/hod/sos', highlight: 'danger' },
       ];
     }
+    if (role === 'ADMIN') {
+      return [
+        { label: 'Admin Dashboard', to: '/admin/dashboard' },
+        { label: 'Departments', to: '/admin/departments' },
+        { label: 'Users & Roles', to: '/admin/users' },
+        { label: 'Academics', to: '/admin/academics' },
+        { label: 'Governance & Audit', to: '/admin/audit' },
+      ];
+    }
     return [];
   };
 

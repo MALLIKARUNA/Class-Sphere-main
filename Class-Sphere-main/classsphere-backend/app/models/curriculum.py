@@ -4,13 +4,13 @@ Canonical Table 10: subjects
 Canonical Table 11: faculty_subject_allocations
 """
 import uuid
-from datetime import datetime
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy import String, Integer, ForeignKey, UniqueConstraint, ForeignKeyConstraint, DateTime, func
-from app.models.base import Base, UUIDPrimaryKeyMixin
+from sqlalchemy import String, Integer, Boolean, ForeignKey, UniqueConstraint, ForeignKeyConstraint, DateTime, func
+from app.models.base import Base, UUIDPrimaryKeyMixin, TimestampMixin
+from datetime import datetime
 
-class Subject(Base, UUIDPrimaryKeyMixin):
+class Subject(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "subjects"
     __table_args__ = (
         UniqueConstraint("department_id", "code", name="uq_subjects_dept_code"),
@@ -24,9 +24,7 @@ class Subject(Base, UUIDPrimaryKeyMixin):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     credits: Mapped[int] = mapped_column(Integer, default=4, nullable=False)
     syllabus_version: Mapped[str] = mapped_column(String(32), default="2024-V1", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
-    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class FacultySubjectAllocation(Base, UUIDPrimaryKeyMixin):

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, Camera, MapPin, Users, Activity } from 'lucide-react';
+import { Calendar, Camera, Clock, MapPin, Users, Activity } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { SurfacePanel } from '../../components/ui/SurfacePanel';
 import { StatusPill } from '../../components/ui/StatusPill';
@@ -10,18 +10,51 @@ import { ErrorState } from '../../components/ui/ErrorState';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { facultyApi } from '../../services/api';
 import { useApiQuery } from '../../hooks/useApiQuery';
+import { TimetableDayOfWeek, TimetableSlotItem } from '../../types';
+
+const DAYS: TimetableDayOfWeek[] = [
+  'MONDAY',
+  'TUESDAY',
+  'WEDNESDAY',
+  'THURSDAY',
+  'FRIDAY',
+  'SATURDAY',
+];
 
 export const TodaysClasses: React.FC = () => {
   const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<'today' | 'weekly'>('today');
   const { data, loading, error, refetch } = useApiQuery(() => facultyApi.getTodayClasses(), []);
+  const {
+    data: weekly,
+    loading: weeklyLoading,
+    error: weeklyError,
+    refetch: refetchWeekly,
+  } = useApiQuery(() => facultyApi.getWeeklyTimetable(), []);
   const classes = data?.classes ?? [];
+
+  const weeklyByDay = useMemo(() => {
+    const grouped: Record<TimetableDayOfWeek, TimetableSlotItem[]> = {
+      MONDAY: [],
+      TUESDAY: [],
+      WEDNESDAY: [],
+      THURSDAY: [],
+      FRIDAY: [],
+      SATURDAY: [],
+    };
+    for (const s of weekly?.slots ?? []) {
+      const d = s.day_of_week.toUpperCase() as TimetableDayOfWeek;
+      if (grouped[d]) grouped[d].push(s);
+    }
+    return grouped;
+  }, [weekly?.slots]);
 
   return (
     <div className="space-y-8 animate-in fade-in duration-200">
       <PageHeader
         eyebrow="Faculty Console · Timetable"
-        title="Today's Teaching Schedule"
-        description={`Every lecture assigned to you today${data ? ` · ${data.faculty.full_name}` : ''}, with live attendance and event counts.`}
+        title="Teaching Schedule"
+        description={`Lectures assigned to you today and across the active published weekly timetable${data ? ` · ${data.faculty.full_name}` : ''}.`}
         actions={
           <div className="flex items-center gap-2">
             <StatusPill variant="present" label="LIVE TENANT DATA" pulse />
@@ -32,13 +65,124 @@ export const TodaysClasses: React.FC = () => {
         }
       />
 
-      {loading && <LoadingState label="Loading today's classes..." />}
-      {!loading && error && <ErrorState message={error} onRetry={refetch} />}
-      {!loading && !error && classes.length === 0 && (
+      <div className="flex items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveTab('today')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium transition-colors focus-ring min-h-[36px] ${
+            activeTab === 'today'
+              ? 'bg-teal text-white font-semibold shadow-sm'
+              : 'text-text-secondary hover:text-text-primary'
+          }`}
+        >
+          <Clock className="w-4 h-4" />
+          <span>Today's Classes ({classes.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('weekly')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium transition-colors focus-ring min-h-[36px] ${
+            activeTab === 'weekly'
+              ? 'bg-teal text-white font-semibold shadow-sm'
+              : 'text-text-secondary hover:text-text-primary'
+          }`}
+        >
+          <Calendar className="w-4 h-4" />
+          <span>Weekly Published Timetable{weekly ? ` (${weekly.slot_count})` : ''}</span>
+        </button>
+      </div>
+
+      {activeTab === 'weekly' && (
+        <div className="space-y-5">
+          {weeklyLoading && !weekly && <LoadingState label="Loading weekly published timetable..." />}
+          {!weeklyLoading && weeklyError && !weekly && (
+            <ErrorState message={weeklyError} onRetry={refetchWeekly} />
+          )}
+          {weekly && (
+            <>
+              <SurfacePanel variant="deep" className="p-4 border border-glass-border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill
+                    variant={weekly.published_version ? 'present' : 'neutral'}
+                    label={
+                      weekly.published_version
+                        ? `PUBLISHED · v${weekly.published_version.version_number} (${weekly.published_version.academic_term})`
+                        : 'NO PUBLISHED VERSION'
+                    }
+                  />
+                  <span className="text-text-secondary">
+                    Read-only department schedule for {weekly.faculty.full_name} ({weekly.faculty.employee_code})
+                  </span>
+                </div>
+                <span className="font-mono text-text-muted">
+                  {weekly.slot_count} slot{weekly.slot_count === 1 ? '' : 's'} · {(weekly.total_weekly_minutes / 60).toFixed(1)} hrs/week
+                </span>
+              </SurfacePanel>
+
+              {weekly.slot_count === 0 ? (
+                <EmptyState
+                  title="No published timetable slots"
+                  description="You currently have no lectures assigned in the active published timetable version."
+                />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {DAYS.map((day) => {
+                    const daySlots = weeklyByDay[day];
+                    return (
+                      <SurfacePanel key={day} variant="deep" className="p-4 border border-glass-border space-y-3">
+                        <div className="flex items-center justify-between pb-2 border-b border-glass-border">
+                          <span className="text-xs font-bold tracking-wide text-text-primary flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5 text-teal" />
+                            <span>{day}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-text-muted">{daySlots.length} slots</span>
+                        </div>
+
+                        {daySlots.length === 0 ? (
+                          <p className="text-xs text-text-muted py-4 text-center">No lectures scheduled.</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {daySlots.map((slot) => (
+                              <div
+                                key={slot.id}
+                                className="p-3 rounded-xl bg-surface-raised border border-glass-border space-y-1 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-[11px] font-semibold text-teal">
+                                    {slot.start_time}–{slot.end_time}
+                                  </span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-deep border border-glass-border text-text-secondary">
+                                    Sec {slot.section_name}
+                                  </span>
+                                </div>
+                                <div className="font-semibold text-text-primary truncate">
+                                  {slot.subject_code} · {slot.subject_name}
+                                </div>
+                                <div className="text-[11px] text-text-muted flex items-center gap-1">
+                                  <MapPin className="w-3 h-3" />
+                                  <span>{slot.room_number} · {slot.building}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </SurfacePanel>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'today' && loading && <LoadingState label="Loading today's classes..." />}
+      {activeTab === 'today' && !loading && error && <ErrorState message={error} onRetry={refetch} />}
+      {activeTab === 'today' && !loading && !error && classes.length === 0 && (
         <EmptyState title="No classes today" description="Nothing is timetabled for you today." />
       )}
 
-      {!loading && !error && classes.length > 0 && (
+      {activeTab === 'today' && !loading && !error && classes.length > 0 && (
         <>
           <div className="p-4 rounded-2xl bg-surface-deep border border-glass-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-3">

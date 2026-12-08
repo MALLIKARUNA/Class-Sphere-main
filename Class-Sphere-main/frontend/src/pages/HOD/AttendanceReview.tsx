@@ -32,9 +32,9 @@ export const AttendanceReview: React.FC = () => {
         }
       />
 
-      {loading && <LoadingState label="Loading attendance review..." />}
-      {!loading && error && <ErrorState message={error} onRetry={refetch} />}
-      {!loading && !error && data && (
+      {loading && !data && <LoadingState label="Loading attendance review..." />}
+      {!loading && error && !data && <ErrorState message={error} onRetry={refetch} />}
+      {data && (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[

@@ -4,6 +4,13 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage } from './pages/Auth/LoginPage';
 import { NotFoundPage } from './pages/Shared/NotFoundPage';
 import { AppShell } from './components/Layout/AppShell';
+import { getDashboardRouteForRole } from './utils/roleRouting';
+
+// Institution Admin Experience Pages (Task 4 Stage 2 Foundation)
+import { AdminDashboard } from './pages/Admin/AdminDashboard';
+import { AdminDepartments } from './pages/Admin/AdminDepartments';
+import { AdminUsers } from './pages/Admin/AdminUsers';
+import { AdminSectionShell } from './pages/Admin/AdminSectionShell';
 
 // Student Experience Pages
 import { StudentOverview } from './pages/Student/StudentOverview';
@@ -63,10 +70,7 @@ const ProtectedRoute: React.FC<{
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {
-    if (user.role === 'STUDENT') return <Navigate to="/student/overview" replace />;
-    if (user.role === 'FACULTY') return <Navigate to="/faculty/overview" replace />;
-    if (user.role === 'HOD') return <Navigate to="/hod/overview" replace />;
-    return <Navigate to="/login" replace />;
+    return <Navigate to={getDashboardRouteForRole(user.role)} replace />;
   }
 
   return <AppShell>{children}</AppShell>;
@@ -88,10 +92,7 @@ const RootRedirect: React.FC = () => {
     return <Navigate to="/login" replace />;
   }
 
-  if (user.role === 'STUDENT') return <Navigate to="/student/overview" replace />;
-  if (user.role === 'FACULTY') return <Navigate to="/faculty/overview" replace />;
-  if (user.role === 'HOD') return <Navigate to="/hod/overview" replace />;
-  return <Navigate to="/login" replace />;
+  return <Navigate to={getDashboardRouteForRole(user.role)} replace />;
 };
 
 export const App: React.FC = () => {
@@ -401,6 +402,84 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['HOD']}>
                 <AdminReview />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Institution Admin Experience Routes (Task 4 Stage 2 Foundation) */}
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <Navigate to="/admin/dashboard" replace />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/dashboard"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/departments"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminDepartments />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/users"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminUsers />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/academics"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminSectionShell
+                  title="Academics"
+                  eyebrow="Institution Administration · Academic Catalog"
+                  description="Configure batches, sections, classrooms, and subjects across departments."
+                  plannedStage="Stage 5"
+                  plannedScope={[
+                    'Create and maintain academic batches and student sections',
+                    'Configure classroom infrastructure, capacities, and camera availability',
+                    'Administer department subject catalogs cleanly under RLS scope',
+                  ]}
+                />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/audit"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminSectionShell
+                  title="Governance & Audit"
+                  eyebrow="Institution Administration · Audit"
+                  description="Institution-wide compliance inspection and cryptographic audit ledger oversight."
+                  plannedStage="Stage 7"
+                  plannedScope={[
+                    'Verify SHA-256 hash-chained administrative audit ledgers per department',
+                    'Audit attendance override records and cross-department governance events',
+                    'Inspect security and tenant compliance indicators',
+                  ]}
+                />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/*"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <Navigate to="/admin/dashboard" replace />
               </ProtectedRoute>
             }
           />

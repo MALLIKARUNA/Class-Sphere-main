@@ -10,13 +10,14 @@ from datetime import datetime
 from typing import List, Optional
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy import String, Integer, Boolean, ForeignKey, UniqueConstraint, CheckConstraint, ForeignKeyConstraint, DateTime, func
+from sqlalchemy import String, Integer, Boolean, ForeignKey, UniqueConstraint, CheckConstraint, ForeignKeyConstraint
 from app.models.base import Base, UUIDPrimaryKeyMixin, TimestampMixin
 
-class AcademicBatch(Base, UUIDPrimaryKeyMixin):
+class AcademicBatch(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "academic_batches"
     __table_args__ = (
         UniqueConstraint("department_id", "id", name="uq_batches_dept_id"),
+        CheckConstraint("end_year >= start_year", name="chk_batches_valid_years"),
     )
 
     department_id: Mapped[uuid.UUID] = mapped_column(
@@ -26,14 +27,11 @@ class AcademicBatch(Base, UUIDPrimaryKeyMixin):
     start_year: Mapped[int] = mapped_column(Integer, nullable=False)
     end_year: Mapped[int] = mapped_column(Integer, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
-    )
 
     sections: Mapped[List["Section"]] = relationship(back_populates="batch", cascade="all, delete-orphan")
 
 
-class Section(Base, UUIDPrimaryKeyMixin):
+class Section(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "sections"
     __table_args__ = (
         UniqueConstraint("department_id", "batch_id", "name", name="uq_sections_dept_batch_name"),
@@ -47,9 +45,7 @@ class Section(Base, UUIDPrimaryKeyMixin):
         UUID(as_uuid=True), ForeignKey("academic_batches.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(32), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
-    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     batch: Mapped["AcademicBatch"] = relationship(back_populates="sections")
     students: Mapped[List["StudentProfile"]] = relationship(back_populates="section")

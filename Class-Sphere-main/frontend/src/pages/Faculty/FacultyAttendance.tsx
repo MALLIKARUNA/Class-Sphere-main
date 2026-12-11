@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Camera, CheckCircle2, AlertCircle, Clock, FileText, Lock, RotateCcw, ShieldCheck } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Camera, CheckCircle2, AlertCircle, Clock, FileText, Lock, Play, RotateCcw, ShieldCheck } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { SurfacePanel } from '../../components/ui/SurfacePanel';
 import { StatusPill, StatusVariant } from '../../components/ui/StatusPill';
@@ -24,20 +24,22 @@ const statusVariant = (status: string): StatusVariant => {
 
 export const FacultyAttendance: React.FC = () => {
   const navigate = useNavigate();
-  const { data: today } = useApiQuery(() => facultyApi.getTodayClasses(), []);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { data: today, refetch: refetchToday } = useApiQuery(() => facultyApi.getTodayClasses(), []);
   const { data: initialDisputes, refetch: refetchDisputeSummary } = useApiQuery(
     () => facultyApi.getDisputes({ limit: 1 }),
     []
   );
   const [activeView, setActiveView] = useState<'session' | 'disputes'>('session');
   const [disputeCounts, setDisputeCounts] = useState<DisputeSummaryCounts | null>(null);
-  const [sessionId, setSessionId] = useState<string>('');
+  const [sessionId, setSessionId] = useState<string>(() => searchParams.get('sessionId') ?? '');
   const [showCamera, setShowCamera] = useState<boolean>(false);
   const [overridingId, setOverridingId] = useState<string | null>(null);
   const [overrideStatus, setOverrideStatus] = useState<AttendanceStatus>('PRESENT');
   const [reason, setReason] = useState<string>('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [startingKey, setStartingKey] = useState<string | null>(null);
   const [confirmFinalize, setConfirmFinalize] = useState<boolean>(false);
 
   const effectiveCounts = disputeCounts ?? initialDisputes?.counts ?? null;
@@ -46,11 +48,37 @@ export const FacultyAttendance: React.FC = () => {
     : 0;
 
   useEffect(() => {
-    if (!sessionId && today?.classes.length) {
+    const paramId = searchParams.get('sessionId');
+    if (paramId && paramId !== sessionId) {
+      setSessionId(paramId);
+    } else if (!sessionId && today?.classes.length) {
       const live = today.classes.find((c) => c.status === 'IN_PROGRESS') ?? today.classes[0];
       setSessionId(live.session_id ?? live.id);
     }
-  }, [today, sessionId]);
+  }, [today, sessionId, searchParams]);
+
+  const startableSlots = today?.startable_slots ?? [];
+  const unstartedClasses = (today?.classes ?? []).filter(
+    (c) => !c.attendance_taken && c.status !== 'COMPLETED' && c.status !== 'CANCELLED'
+  );
+
+  const handleStartSession = async (
+    key: string,
+    payload: { class_session_id?: string; timetable_slot_id?: string }
+  ) => {
+    setStartingKey(key);
+    setActionError(null);
+    try {
+      const opened = await attendanceApi.startSession(payload);
+      await refetchToday();
+      setSessionId(opened.class_session_id);
+      setSearchParams({ sessionId: opened.class_session_id }, { replace: true });
+    } catch (err: any) {
+      setActionError(err?.response?.data?.error?.message ?? 'Could not start attendance session.');
+    } finally {
+      setStartingKey(null);
+    }
+  };
 
   const { data, loading, error, refetch } = useApiQuery(
     () => attendanceApi.getSession(sessionId),
@@ -159,6 +187,72 @@ export const FacultyAttendance: React.FC = () => {
         />
       )}
 
+      {activeView === 'session' && (unstartedClasses.length > 0 || startableSlots.length > 0) && (
+        <SurfacePanel variant="deep" className="p-4 border border-teal/25 bg-teal/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-teal">
+                Scheduled Sessions Ready to Open Attendance
+              </h3>
+              <p className="text-[11px] text-text-secondary mt-0.5">
+                Starting a session initializes all active enrolled students as UNVERIFIED (never pre-marked ABSENT).
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {unstartedClasses.map((item) => (
+              <div
+                key={item.id}
+                className="p-3 rounded-xl bg-surface-raised border border-glass-border flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-text-primary truncate">
+                    {item.subject_code} · {item.section_name ?? '—'}
+                  </div>
+                  <div className="text-[11px] text-text-muted">
+                    {item.scheduled_time} – {item.scheduled_end} · {item.room_number ?? 'Room TBA'}
+                  </div>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  isLoading={startingKey === item.id}
+                  onClick={() => handleStartSession(item.id, { class_session_id: item.session_id ?? item.id })}
+                  leftIcon={<Play className="w-3.5 h-3.5" />}
+                >
+                  Start Session
+                </Button>
+              </div>
+            ))}
+            {startableSlots.map((slot) => (
+              <div
+                key={slot.timetable_slot_id}
+                className="p-3 rounded-xl bg-surface-raised border border-glass-border flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-text-primary truncate">
+                    {slot.subject_code} · {slot.section_name} ({slot.total_enrolled} enrolled)
+                  </div>
+                  <div className="text-[11px] text-text-muted">
+                    {slot.scheduled_time} – {slot.scheduled_end} · {slot.room_number}
+                  </div>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  isLoading={startingKey === slot.timetable_slot_id}
+                  onClick={() => handleStartSession(slot.timetable_slot_id, { timetable_slot_id: slot.timetable_slot_id })}
+                  leftIcon={<Play className="w-3.5 h-3.5" />}
+                >
+                  Start Session
+                </Button>
+              </div>
+            ))}
+          </div>
+        </SurfacePanel>
+      )}
+
       {activeView === 'session' && today && today.classes.length > 1 && (
         <div className="flex items-center gap-2">
           <label className="text-xs text-text-secondary shrink-0" htmlFor="session-select">
@@ -216,6 +310,16 @@ export const FacultyAttendance: React.FC = () => {
         isFinalized={Boolean(finalized)}
         sectionName={(selectedClass?.section_name ?? session?.section_name) ?? undefined}
         subjectCode={(selectedClass?.subject_code ?? session?.subject_code) ?? undefined}
+        rosterRecords={records.map((r) => ({
+          student_id: r.student_id,
+          student_name: r.student_name,
+          roll_number: r.roll_number,
+          status: r.status,
+        }))}
+        onRosterApplied={() => {
+          refetch();
+          refetchToday();
+        }}
       />
 
       {actionError && (
@@ -417,6 +521,11 @@ export const FacultyAttendance: React.FC = () => {
               <p className="text-xs text-text-secondary">
                 Finalizing locks the roster. Further corrections are rejected by the API, and the session leaves your
                 open queue.
+                {session.unverified_count > 0 && (
+                  <span className="block mt-1 font-medium text-amber-900">
+                    Note: {session.unverified_count} student{session.unverified_count === 1 ? '' : 's'} remain UNVERIFIED and are not automatically marked ABSENT. Mark any explicit absences in the roster before finalizing if required.
+                  </span>
+                )}
               </p>
               <div className="flex items-center gap-2">
                 <Button variant="danger" size="sm" onClick={finalize} disabled={submitting}>

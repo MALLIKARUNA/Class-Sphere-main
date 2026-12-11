@@ -17,8 +17,10 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.core.database import validate_uuid_input
 from app.core.dependencies import AuthenticatedUser
-from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError
+from app.core.exceptions import AppException, ConflictError, NotFoundError, PermissionDeniedError
 from app.services import audit_ledger_service
 
 # ---------------------------------------------------------------------------
@@ -672,12 +674,85 @@ async def _session_rows(
 async def faculty_today_classes(session: AsyncSession, user: AuthenticatedUser) -> Dict[str, Any]:
     faculty = await resolve_faculty(session, user)
     today = date.today()
+    today_weekday = [
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY",
+        "SATURDAY",
+        "SUNDAY",
+    ][today.weekday()]
     rows = await _session_rows(
         session,
         "cs.session_date = :today AND cs.actual_faculty_id = :faculty_id",
         {"today": today, "faculty_id": str(faculty["id"])},
     )
     items = [_session_item(r) for r in rows]
+
+    startable_rows = await _rows(
+        session,
+        """
+        SELECT ts.id AS timetable_slot_id,
+               ts.day_of_week,
+               lower(ts.slot_minutes) AS start_minute,
+               upper(ts.slot_minutes) AS end_minute,
+               subj.id AS subject_id, subj.code AS subject_code, subj.name AS subject_name,
+               sec.id AS section_id, sec.name AS section_name,
+               rm.id AS room_id, rm.room_number, rm.building,
+               (
+                   SELECT COUNT(*)
+                   FROM student_profiles sp
+                   JOIN users su ON su.id = sp.user_id
+                   WHERE sp.section_id = ts.section_id
+                     AND sp.department_id = ts.department_id
+                     AND sp.academic_status = 'ACTIVE'
+                     AND su.is_active IS TRUE
+               ) AS total_enrolled
+        FROM timetable_slots ts
+        JOIN timetable_versions tv ON tv.id = ts.timetable_version_id
+        JOIN subjects subj ON subj.id = ts.subject_id
+        JOIN sections sec ON sec.id = ts.section_id
+        JOIN classrooms rm ON rm.id = ts.room_id
+        WHERE ts.faculty_id = :faculty_id
+          AND ts.department_id = :department_id
+          AND ts.day_of_week = :weekday
+          AND tv.approval_status = 'PUBLISHED'
+          AND subj.is_active IS TRUE
+          AND sec.is_active IS TRUE
+          AND rm.is_active IS TRUE
+          AND NOT EXISTS (
+              SELECT 1 FROM class_sessions cs
+              WHERE cs.timetable_slot_id = ts.id
+                AND cs.session_date = :today
+          )
+        ORDER BY lower(ts.slot_minutes), subj.code
+        """,
+        {
+            "faculty_id": str(faculty["id"]),
+            "department_id": str(faculty["department_id"]),
+            "weekday": today_weekday,
+            "today": today,
+        },
+    )
+    startable_slots = [
+        {
+            "timetable_slot_id": str(r["timetable_slot_id"]),
+            "subject_id": str(r["subject_id"]),
+            "subject_code": r["subject_code"],
+            "subject_name": r["subject_name"],
+            "section_id": str(r["section_id"]),
+            "section_name": r["section_name"],
+            "room_number": r["room_number"],
+            "building": r["building"],
+            "scheduled_time": _hhmm(r["start_minute"]),
+            "scheduled_end": _hhmm(r["end_minute"]),
+            "day_of_week": r["day_of_week"],
+            "total_enrolled": _i(r["total_enrolled"]),
+        }
+        for r in startable_rows
+    ]
+
     completed = [i for i in items if i["status"] == "COMPLETED"]
     present = sum(i["present_count"] + i["late_count"] for i in completed)
     enrolled = sum(i["total_enrolled"] for i in completed)
@@ -685,6 +760,7 @@ async def faculty_today_classes(session: AsyncSession, user: AuthenticatedUser) 
         "today": today,
         "faculty": {"id": str(faculty["id"]), "full_name": faculty["full_name"], "employee_code": faculty["employee_code"]},
         "classes": items,
+        "startable_slots": startable_slots,
         "summary": {
             "scheduled": len(items),
             "completed": len(completed),
@@ -1048,6 +1124,519 @@ async def finalize_attendance_session(
         {"att_id": str(row[0]["id"])},
     )
     return {"session_id": session_id, "attendance_session_id": str(row[0]["id"]), "is_finalized": True}
+
+
+async def start_attendance_session(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    *,
+    class_session_id: Optional[uuid.UUID] = None,
+    timetable_slot_id: Optional[uuid.UUID] = None,
+) -> Dict[str, Any]:
+    """
+    Start/open an IN_PROGRESS class session and initialize UNVERIFIED attendance records
+    for every active student enrolled in the session's section.
+    Never creates ABSENT rows or touches unrelated sessions.
+    """
+    if (class_session_id is None) == (timetable_slot_id is None):
+        raise ConflictError("Provide exactly one of class_session_id or timetable_slot_id", code="INVALID_START_TARGET")
+
+    faculty = await resolve_faculty(session, user)
+    faculty_id = str(faculty["id"])
+    dept_id = str(faculty["department_id"])
+    today = date.today()
+    today_weekday = [
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY",
+        "SATURDAY",
+        "SUNDAY",
+    ][today.weekday()]
+
+    lock_key = (
+        f"att_start:cs:{class_session_id}"
+        if class_session_id is not None
+        else f"att_start:slot:{timetable_slot_id}:{today.isoformat()}"
+    )
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lk))"), {"lk": lock_key})
+
+    resolved_slot_id: Optional[uuid.UUID] = timetable_slot_id
+    section_id: Optional[str] = None
+    cs_id: Optional[str] = None
+
+    if class_session_id is not None:
+        cs_rows = await _rows(
+            session,
+            """
+            SELECT cs.id, cs.department_id, cs.timetable_slot_id, cs.actual_faculty_id,
+                   cs.status, ts.section_id
+            FROM class_sessions cs
+            LEFT JOIN timetable_slots ts ON ts.id = cs.timetable_slot_id AND ts.department_id = cs.department_id
+            WHERE cs.id = :cs_id AND cs.department_id = :dept_id
+            FOR UPDATE OF cs
+            """,
+            {"cs_id": str(class_session_id), "dept_id": dept_id},
+        )
+        if not cs_rows:
+            raise NotFoundError("Class session not found in authorized department", code="SESSION_NOT_FOUND")
+        cs_row = cs_rows[0]
+        if str(cs_row["actual_faculty_id"]) != faculty_id:
+            raise PermissionDeniedError(
+                "You are not the assigned faculty for this class session",
+                code="SESSION_NOT_ASSIGNED_TO_FACULTY",
+            )
+        if cs_row["status"] in {"COMPLETED", "CANCELLED"}:
+            raise ConflictError(
+                "Completed or cancelled class sessions cannot start attendance",
+                code="SESSION_CLOSED",
+            )
+        if not cs_row["timetable_slot_id"] or not cs_row["section_id"]:
+            raise ConflictError("Class session has no linked timetable section", code="SESSION_SECTION_UNAVAILABLE")
+
+        cs_id = str(cs_row["id"])
+        resolved_slot_id = cs_row["timetable_slot_id"]
+        section_id = str(cs_row["section_id"])
+        if cs_row["status"] == "SCHEDULED":
+            await session.execute(
+                text(
+                    """
+                    UPDATE class_sessions
+                    SET status = 'IN_PROGRESS', started_at = COALESCE(started_at, CURRENT_TIMESTAMP)
+                    WHERE id = :cs_id
+                    """
+                ),
+                {"cs_id": cs_id},
+            )
+    else:
+        slot_rows = await _rows(
+            session,
+            """
+            SELECT ts.id AS slot_id, ts.department_id, ts.faculty_id, ts.section_id, ts.room_id,
+                   ts.day_of_week, tv.approval_status,
+                   sec.is_active AS section_active, sub.is_active AS subject_active, rm.is_active AS room_active
+            FROM timetable_slots ts
+            JOIN timetable_versions tv ON tv.id = ts.timetable_version_id
+            JOIN sections sec ON sec.id = ts.section_id
+            JOIN subjects sub ON sub.id = ts.subject_id
+            JOIN classrooms rm ON rm.id = ts.room_id
+            WHERE ts.id = :slot_id AND ts.department_id = :dept_id
+            """,
+            {"slot_id": str(timetable_slot_id), "dept_id": dept_id},
+        )
+        if not slot_rows:
+            raise NotFoundError("Timetable slot not found in authorized department", code="TIMETABLE_SLOT_NOT_FOUND")
+        slot = slot_rows[0]
+        if str(slot["faculty_id"]) != faculty_id:
+            raise PermissionDeniedError(
+                "You are not the assigned faculty for this timetable slot",
+                code="SLOT_NOT_ASSIGNED_TO_FACULTY",
+            )
+        if slot["approval_status"] != "PUBLISHED":
+            raise ConflictError("Only published timetable slots can start attendance", code="TIMETABLE_NOT_PUBLISHED")
+        if slot["day_of_week"] != today_weekday:
+            raise ConflictError(
+                f"Slot is scheduled for {slot['day_of_week']}, not {today_weekday}",
+                code="SLOT_NOT_SCHEDULED_TODAY",
+            )
+        if not (slot["section_active"] and slot["subject_active"] and slot["room_active"]):
+            raise ConflictError("Cannot start attendance for an inactive section, subject, or room", code="ACADEMIC_ENTITY_INACTIVE")
+
+        section_id = str(slot["section_id"])
+        existing_cs = await _rows(
+            session,
+            """
+            SELECT id, status, actual_faculty_id
+            FROM class_sessions
+            WHERE timetable_slot_id = :slot_id
+              AND session_date = :today
+              AND department_id = :dept_id
+            FOR UPDATE
+            """,
+            {"slot_id": str(timetable_slot_id), "today": today, "dept_id": dept_id},
+        )
+        if existing_cs:
+            cs_row = existing_cs[0]
+            if str(cs_row["actual_faculty_id"]) != faculty_id:
+                raise PermissionDeniedError(
+                    "Today's session for this slot is assigned to another faculty member",
+                    code="SESSION_NOT_ASSIGNED_TO_FACULTY",
+                )
+            if cs_row["status"] in {"COMPLETED", "CANCELLED"}:
+                raise ConflictError("Today's session for this slot is already closed", code="SESSION_CLOSED")
+            cs_id = str(cs_row["id"])
+            if cs_row["status"] == "SCHEDULED":
+                await session.execute(
+                    text(
+                        """
+                        UPDATE class_sessions
+                        SET status = 'IN_PROGRESS', started_at = COALESCE(started_at, CURRENT_TIMESTAMP)
+                        WHERE id = :cs_id
+                        """
+                    ),
+                    {"cs_id": cs_id},
+                )
+        else:
+            new_cs_id = uuid.uuid4()
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO class_sessions
+                        (id, department_id, timetable_slot_id, actual_faculty_id, actual_room_id,
+                         session_date, status, is_demo_fixture, started_at)
+                    VALUES
+                        (:cs_id, :dept_id, :slot_id, :fac_id, :room_id,
+                         :session_date, 'IN_PROGRESS', false, CURRENT_TIMESTAMP)
+                    """
+                ),
+                {
+                    "cs_id": str(new_cs_id),
+                    "dept_id": dept_id,
+                    "slot_id": str(timetable_slot_id),
+                    "fac_id": faculty_id,
+                    "room_id": str(slot["room_id"]),
+                    "session_date": today,
+                },
+            )
+            cs_id = str(new_cs_id)
+
+    active_students = await _rows(
+        session,
+        """
+        SELECT sp.id AS student_id
+        FROM student_profiles sp
+        JOIN users u ON u.id = sp.user_id
+        WHERE sp.section_id = :section_id
+          AND sp.department_id = :dept_id
+          AND sp.academic_status = 'ACTIVE'
+          AND u.is_active IS TRUE
+        ORDER BY sp.roll_number ASC
+        """,
+        {"section_id": section_id, "dept_id": dept_id},
+    )
+
+    att_rows = await _rows(
+        session,
+        """
+        SELECT id, is_finalized, total_enrolled
+        FROM attendance_sessions
+        WHERE class_session_id = :cs_id AND department_id = :dept_id
+        FOR UPDATE
+        """,
+        {"cs_id": cs_id, "dept_id": dept_id},
+    )
+
+    already_started = False
+    initialized_count = 0
+    if att_rows:
+        att_row = att_rows[0]
+        if att_row["is_finalized"]:
+            raise ConflictError("Attendance session is already finalized", code="SESSION_FINALIZED")
+        att_id = str(att_row["id"])
+        already_started = True
+    else:
+        new_att_id = uuid.uuid4()
+        att_id = str(new_att_id)
+        await session.execute(
+            text(
+                """
+                INSERT INTO attendance_sessions
+                    (id, department_id, class_session_id, present_count, late_count,
+                     unverified_count, total_enrolled, is_finalized)
+                VALUES
+                    (:att_id, :dept_id, :cs_id, 0, 0, :enrolled, :enrolled, false)
+                """
+            ),
+            {
+                "att_id": att_id,
+                "dept_id": dept_id,
+                "cs_id": cs_id,
+                "enrolled": len(active_students),
+            },
+        )
+
+    for stu in active_students:
+        ins = await session.execute(
+            text(
+                """
+                INSERT INTO attendance_records
+                    (attendance_session_id, student_id, status, confidence_score, manual_override)
+                VALUES
+                    (:att_id, :student_id, 'UNVERIFIED', NULL, false)
+                ON CONFLICT (attendance_session_id, student_id) DO NOTHING
+                RETURNING id
+                """
+            ),
+            {"att_id": att_id, "student_id": str(stu["student_id"])},
+        )
+        if ins.scalar_one_or_none() is not None:
+            initialized_count += 1
+
+    await recompute_attendance_counts(session, att_id)
+    total_records = await _scalar(
+        session,
+        "SELECT COUNT(*) FROM attendance_records WHERE attendance_session_id = :att_id",
+        {"att_id": att_id},
+    )
+    await session.execute(
+        text("UPDATE attendance_sessions SET total_enrolled = GREATEST(total_enrolled, :cnt) WHERE id = :att_id"),
+        {"cnt": _i(total_records), "att_id": att_id},
+    )
+
+    return {
+        "class_session_id": uuid.UUID(cs_id),
+        "attendance_session_id": uuid.UUID(att_id),
+        "timetable_slot_id": resolved_slot_id,
+        "session_status": "IN_PROGRESS",
+        "already_started": already_started,
+        "total_enrolled": max(len(active_students), _i(total_records)),
+        "initialized_unverified_count": initialized_count,
+    }
+
+
+async def apply_biometric_identifications(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    session_id: str,
+    detections: List[Any],
+    *,
+    ip_address: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Transactionally apply faculty-reviewed biometric candidate confirmations as PRESENT.
+
+    Safeguards:
+    - Rejects automated MATCHED/UNCERTAIN proposals when BIOMETRIC_IDENTIFICATION_ENABLED=false.
+    - Enforces FACULTY assignment on an active IN_PROGRESS non-finalized session.
+    - Rejects duplicate student_ids within a single batch and rejects students outside session roster.
+    - Forces manual_override=true whenever BIOMETRIC_THRESHOLDS_CALIBRATED=false or faculty picked manually.
+    - NEVER marks any student ABSENT; unclassified students stay UNVERIFIED until explicit faculty action.
+    """
+    if not settings.BIOMETRIC_IDENTIFICATION_ENABLED and any(
+        d.outcome in ("MATCHED", "UNCERTAIN") for d in detections
+    ):
+        raise AppException(
+            message="Biometric candidate confirmation is disabled while BIOMETRIC_IDENTIFICATION_ENABLED=false.",
+            code="BIOMETRIC_IDENTIFICATION_DISABLED",
+            status_code=503,
+        )
+
+    try:
+        cs_uuid = validate_uuid_input(session_id, "class_session_id")
+    except ValueError as exc:
+        raise AppException(message=str(exc), code="INVALID_SESSION_ID", status_code=422) from exc
+
+    faculty = await resolve_faculty(session, user)
+    faculty_id = str(faculty["id"])
+    dept_id = str(faculty["department_id"])
+
+    seen_ids = set()
+    for item in detections:
+        if item.student_id in seen_ids:
+            raise ConflictError(
+                f"Duplicate student_id {item.student_id} in biometric confirmation batch.",
+                code="DUPLICATE_STUDENT_IN_BATCH",
+            )
+        seen_ids.add(item.student_id)
+
+    sess_rows = await _rows(
+        session,
+        """
+        SELECT cs.id AS cs_id, cs.status AS cs_status, cs.actual_faculty_id,
+               att.id AS att_id, att.is_finalized, att.total_enrolled
+        FROM class_sessions cs
+        LEFT JOIN attendance_sessions att
+          ON att.class_session_id = cs.id AND att.department_id = cs.department_id
+        WHERE cs.id = :cs_id AND cs.department_id = :dept_id
+        FOR UPDATE OF cs
+        """,
+        {"cs_id": str(cs_uuid), "dept_id": dept_id},
+    )
+    if not sess_rows:
+        raise NotFoundError("Class session not found in authorized department", code="SESSION_NOT_FOUND")
+    sess = sess_rows[0]
+    if str(sess["actual_faculty_id"]) != faculty_id:
+        raise PermissionDeniedError(
+            "You are not the assigned faculty for this class session",
+            code="SESSION_NOT_ASSIGNED_TO_FACULTY",
+        )
+    if not sess["att_id"]:
+        raise NotFoundError("Attendance session has not been started yet", code="ATTENDANCE_NOT_STARTED")
+
+    att_id = str(sess["att_id"])
+    att_lock = await _rows(
+        session,
+        "SELECT id, is_finalized FROM attendance_sessions WHERE id = :att_id FOR UPDATE",
+        {"att_id": att_id},
+    )
+    if att_lock and att_lock[0]["is_finalized"]:
+        raise ConflictError("Attendance session is finalized and can no longer be edited", code="SESSION_FINALIZED")
+    if sess["cs_status"] != "IN_PROGRESS":
+        raise ConflictError(
+            "Biometric confirmations apply only while the class session is IN_PROGRESS",
+            code="SESSION_NOT_IN_PROGRESS",
+        )
+
+    roster_rows = await _rows(
+        session,
+        """
+        SELECT ar.id AS record_id, ar.student_id, ar.status, ar.confidence_score, ar.manual_override,
+               sp.roll_number, sp.academic_status, u.full_name, u.is_active AS user_active
+        FROM attendance_records ar
+        JOIN student_profiles sp ON sp.id = ar.student_id
+        JOIN users u ON u.id = sp.user_id
+        WHERE ar.attendance_session_id = :att_id
+        FOR UPDATE OF ar
+        """,
+        {"att_id": att_id},
+    )
+    by_student: Dict[uuid.UUID, Dict[str, Any]] = {
+        (r["student_id"] if isinstance(r["student_id"], uuid.UUID) else uuid.UUID(str(r["student_id"]))): r
+        for r in roster_rows
+    }
+
+    for item in detections:
+        rec = by_student.get(item.student_id)
+        if rec is None:
+            raise AppException(
+                message=f"Student {item.student_id} is not enrolled in this attendance session roster.",
+                code="STUDENT_NOT_IN_SESSION_ROSTER",
+                status_code=422,
+            )
+        if rec["academic_status"] != "ACTIVE" or not rec["user_active"]:
+            raise ConflictError(
+                f"Student {rec['roll_number']} is not active and cannot be marked via biometric review.",
+                code="STUDENT_INACTIVE",
+            )
+
+    thresholds_calibrated = bool(settings.BIOMETRIC_THRESHOLDS_CALIBRATED)
+    applied_count = 0
+    unchanged_present_count = 0
+    results: List[Dict[str, Any]] = []
+
+    for item in detections:
+        rec = by_student[item.student_id]
+        old_status = rec["status"]
+
+        # Uncalibrated provisional thresholds MUST remain human-confirmed overrides.
+        is_manual = (not thresholds_calibrated) or item.selected_manually or (item.outcome != "MATCHED")
+        score_decimal = (
+            Decimal(str(round(item.confidence_score, 4)))
+            if item.confidence_score is not None
+            else None
+        )
+
+        if item.outcome == "MATCHED" and thresholds_calibrated and not item.selected_manually:
+            tag = "BIOMETRIC_MATCH_CONFIRMED"
+        elif item.outcome == "MATCHED":
+            tag = "BIOMETRIC_PROVISIONAL_CONFIRMED"
+        elif item.outcome == "UNCERTAIN":
+            tag = "BIOMETRIC_UNCERTAIN_RESOLVED"
+        else:
+            tag = "BIOMETRIC_MANUAL_CONFIRM"
+
+        det_part = f" det={item.detection_id}" if item.detection_id else ""
+        score_part = f" score={float(score_decimal):.4f}" if score_decimal is not None else ""
+        note_part = f" · {item.note.strip()}" if item.note and item.note.strip() else ""
+        audit_reason = f"{tag}{det_part}{score_part}{note_part}"
+
+        changed = (
+            old_status != "PRESENT"
+            or rec["confidence_score"] != score_decimal
+            or bool(rec["manual_override"]) != is_manual
+        )
+        audit_recorded = False
+
+        if changed:
+            await session.execute(
+                text(
+                    """
+                    UPDATE attendance_records
+                    SET status = 'PRESENT',
+                        confidence_score = :conf,
+                        manual_override = :manual
+                    WHERE id = :rec_id
+                    """
+                ),
+                {
+                    "conf": score_decimal,
+                    "manual": is_manual,
+                    "rec_id": str(rec["record_id"]),
+                },
+            )
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO attendance_verification_audits
+                        (attendance_record_id, actor_user_id, old_status, new_status, reason, ip_address)
+                    VALUES
+                        (:rec_id, :actor, :old_status, 'PRESENT', :reason, :ip_addr)
+                    """
+                ),
+                {
+                    "rec_id": str(rec["record_id"]),
+                    "actor": str(user.id),
+                    "old_status": old_status,
+                    "reason": audit_reason,
+                    "ip_addr": ip_address,
+                },
+            )
+            applied_count += 1
+            audit_recorded = True
+        else:
+            unchanged_present_count += 1
+
+        results.append(
+            {
+                "record_id": uuid.UUID(str(rec["record_id"])),
+                "student_id": item.student_id,
+                "roll_number": rec["roll_number"],
+                "student_name": rec["full_name"],
+                "old_status": old_status,
+                "new_status": "PRESENT",
+                "confidence_score": float(score_decimal) if score_decimal is not None else None,
+                "manual_override": is_manual,
+                "audit_recorded": audit_recorded,
+            }
+        )
+
+    await recompute_attendance_counts(session, att_id)
+    summary_rows = await _rows(
+        session,
+        """
+        SELECT present_count, late_count, unverified_count, total_enrolled
+        FROM attendance_sessions
+        WHERE id = :att_id
+        """,
+        {"att_id": att_id},
+    )
+    summary = summary_rows[0]
+    p_cnt = _i(summary["present_count"])
+    l_cnt = _i(summary["late_count"])
+    u_cnt = _i(summary["unverified_count"])
+    tot_cnt = _i(summary["total_enrolled"])
+
+    calibration_status = "CALIBRATED" if thresholds_calibrated else "PROVISIONAL_UNVALIDATED"
+    return {
+        "class_session_id": cs_uuid,
+        "attendance_session_id": uuid.UUID(att_id),
+        "calibration_status": calibration_status,
+        "applied_count": applied_count,
+        "unchanged_present_count": unchanged_present_count,
+        "remaining_unverified_count": u_cnt,
+        "present_count": p_cnt,
+        "late_count": l_cnt,
+        "unverified_count": u_cnt,
+        "absent_count": max(tot_cnt - p_cnt - l_cnt - u_cnt, 0),
+        "total_enrolled": tot_cnt,
+        "absent_auto_marked": False,
+        "results": results,
+        "note": (
+            "Reviewed student matches applied as PRESENT. Unmatched students remain UNVERIFIED and "
+            "are never automatically marked ABSENT."
+        ),
+    }
 
 
 async def session_activity_summary(

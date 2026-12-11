@@ -363,12 +363,16 @@ class AuthService:
 
                 token_role = claims.get("role")
                 if token_role:
-                    if token_role not in db_roles:
+                    if token_role in db_roles:
+                        active_role = str(token_role)
+                    elif len(db_roles) == 1:
+                        # Reconcile to the sole remaining DB role after role removal while blocking stale access tokens.
+                        active_role = db_roles[0]
+                    else:
                         raise AuthenticationError(
                             f"Assigned role '{token_role}' has been revoked for this account.",
                             code="ROLE_REVOKED",
                         )
-                    active_role = str(token_role)
                 elif len(db_roles) == 1:
                     active_role = db_roles[0]
                 else:

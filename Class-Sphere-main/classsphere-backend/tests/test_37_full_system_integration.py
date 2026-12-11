@@ -449,10 +449,24 @@ async def test_s8_01_auth_refresh_multirole_and_stale_token_lifecycle(
     rotated_access = ref_res.json()["access_token"]
     rotated_refresh = ref_res.json()["refresh_token"]
 
+    assert (await async_client.get("/api/v1/hod/dashboard", headers=_auth_header(rotated_access))).status_code == 200
+
     logout_res = await async_client.post("/api/v1/auth/logout", headers=_auth_header(rotated_access))
     assert logout_res.status_code == 200
 
-    # 4. Deactivate dedicated faculty user via Admin -> access & refresh tokens fail immediately
+    # 4. Revoking HOD role rejects prior HOD access token (ROLE_MISMATCH) while refresh reconciles cleanly to remaining FACULTY role
+    demote_hod = await async_client.put(
+        f"/api/v1/admin/users/{ctx['hod_uid']}/roles",
+        headers=_auth_header(ctx["admin_tok"]),
+        json={"roles": ["FACULTY"], "department_id": ctx["dept_cse_id"]},
+    )
+    assert demote_hod.status_code == 200
+    revoked_access = await async_client.get("/api/v1/hod/dashboard", headers=_auth_header(rotated_access))
+    assert revoked_access.status_code == 401
+    reconciled_ref = await async_client.post("/api/v1/auth/refresh", json={"refresh_token": rotated_refresh})
+    assert reconciled_ref.status_code == 200 and reconciled_ref.json()["user"]["role"] == "FACULTY"
+
+    # 5. Deactivate dedicated faculty user via Admin -> access & refresh tokens fail immediately
     fac_login = await _login(async_client, dev_id, ctx["fac_email"], pwd)
     fac_access = fac_login.json()["access_token"]
     fac_refresh = fac_login.json()["refresh_token"]
@@ -468,9 +482,6 @@ async def test_s8_01_auth_refresh_multirole_and_stale_token_lifecycle(
     assert stale_get.status_code == 401
     stale_ref = await async_client.post("/api/v1/auth/refresh", json={"refresh_token": fac_refresh})
     assert stale_ref.status_code == 401
-
-    # Also verify stale HOD token works before logout check vs invalid refresh rejected
-    assert (await async_client.get("/api/v1/hod/dashboard", headers=_auth_header(rotated_access))).status_code == 200
     assert (await async_client.post("/api/v1/auth/refresh", json={"refresh_token": "not.a.jwt"})).status_code == 401
 
 
@@ -536,7 +547,7 @@ async def test_s8_02_03_admin_onboarding_academic_provisioning_and_timetable_lif
     )
     assert conflict_slot.status_code == 409
 
-    # Inactive subject blocked from draft slot
+    # Inactive subject blocked from draft slot (400 INACTIVE_SUBJECT_REFERENCE)
     inactive_slot = await async_client.post(
         f"/api/v1/hod/timetable/versions/{ver_id}/slots",
         headers=hh,
@@ -550,12 +561,13 @@ async def test_s8_02_03_admin_onboarding_academic_provisioning_and_timetable_lif
             "end_minute": 660,
         },
     )
-    assert inactive_slot.status_code in (404, 409)
+    assert inactive_slot.status_code == 400
+    assert inactive_slot.json()["error"]["code"] == "INACTIVE_SUBJECT_REFERENCE"
 
     # 3. Version status transitions: DRAFT -> SUBMITTED -> REJECTED -> DRAFT -> PUBLISHED
-    assert (await async_client.post(f"/api/v1/hod/timetable/versions/{ver_id}/status", headers=hh, json={"target_status": "SUBMITTED"})).status_code == 200
-    assert (await async_client.post(f"/api/v1/hod/timetable/versions/{ver_id}/status", headers=hh, json={"target_status": "REJECTED"})).status_code == 200
-    assert (await async_client.post(f"/api/v1/hod/timetable/versions/{ver_id}/status", headers=hh, json={"target_status": "DRAFT"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/hod/timetable/versions/{ver_id}/status", headers=hh, json={"status": "SUBMITTED"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/hod/timetable/versions/{ver_id}/status", headers=hh, json={"status": "REJECTED"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/hod/timetable/versions/{ver_id}/status", headers=hh, json={"status": "DRAFT"})).status_code == 200
 
     pub_res = await async_client.post(
         f"/api/v1/hod/timetable/versions/{ver_id}/publish",
@@ -563,8 +575,7 @@ async def test_s8_02_03_admin_onboarding_academic_provisioning_and_timetable_lif
         json={"notes": "Stage 8 full lifecycle publication"},
     )
     assert pub_res.status_code == 200
-    assert pub_res.json()["audit_block_index"] == 6  # Dept #1 + Batch #2 + Sec #3 + Subj #4 + InactiveSubj #5 + Fac #6 + Fac2 #7 + Stu #8 -> verify dynamically >= 2
-    assert pub_res.json()["audit_block_index"] >= 2
+    assert pub_res.json()["audit_block_index"] == 9  # Dept(1)+Batch(2)+Sec(3)+Subj(4)+OffSubj(5)+Fac1(6)+Fac2(7)+Stu(8)+Publish(9)
 
     # 4. Faculty timetable & Student dashboard reflect newly published slot immediately
     fac_tt = (await async_client.get("/api/v1/faculty/timetable", headers=fh)).json()
@@ -572,8 +583,10 @@ async def test_s8_02_03_admin_onboarding_academic_provisioning_and_timetable_lif
     assert fac_tt["slots"][0]["subject_code"] == "CS801"
 
     stu_dash = (await async_client.get("/api/v1/students/dashboard", headers=sh)).json()
-    assert len(stu_dash["weekly_timetable"]) == 1
-    assert stu_dash["weekly_timetable"][0]["subject_code"] == "CS801"
+    assert stu_dash["student"]["roll_number"] == ctx["roll_no"]
+    if datetime.now().weekday() < 6:
+        assert len(stu_dash["today_schedule"]) == 1
+        assert stu_dash["today_schedule"][0]["subject_code"] == "CS801"
 
     # 5. HOD audit logs & timetable published summary confirm chain validity
     hod_tt = await async_client.get("/api/v1/hod/timetable", headers=hh)
@@ -702,7 +715,7 @@ async def test_s8_04_06_faculty_operations_finalization_dispute_and_audit_loop(
     disp_create = await async_client.post(
         "/api/v1/students/attendance/disputes",
         headers=sh,
-        json={"attendance_record_id": att_rec_id, "reason": "I was seated in row 1 when camera moved."},
+        json={"attendance_record_id": att_rec_id, "student_reason": "I was seated in row 1 when camera moved."},
     )
     assert disp_create.status_code == 201
     disp_id = disp_create.json()["id"]
@@ -712,7 +725,7 @@ async def test_s8_04_06_faculty_operations_finalization_dispute_and_audit_loop(
     acc_res = await async_client.post(
         f"/api/v1/hod/attendance/disputes/{disp_id}/review",
         headers=hh,
-        json={"decision": "ACCEPTED", "target_status": "PRESENT", "resolution_notes": "Confirmed with instructor roster"},
+        json={"decision": "ACCEPTED", "attendance_status": "PRESENT", "resolution_notes": "Confirmed with instructor roster"},
     )
     assert acc_res.status_code == 200
 
@@ -903,7 +916,7 @@ async def test_s8_07_safety_incident_and_sos_state_machine_e2e(
     # Check complete SOS escalation history
     hist_sos = (await async_client.get(f"/api/v1/incidents/{sos_id}/history?source=SOS", headers=hh)).json()
     assert [h["stage"] for h in hist_sos["history"]] == [
-        "REPORTED",
+        "INITIAL_REPORT",
         "ACKNOWLEDGED",
         "ESCALATION_REQUESTED",
         "EXTERNAL_HANDOFF_PENDING",

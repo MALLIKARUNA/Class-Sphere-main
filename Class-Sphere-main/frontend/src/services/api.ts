@@ -43,7 +43,9 @@ import {
   AdminStudentProfileMutationResponse,
   AdminStudentProfileUpdatePayload,
   AcademicStatus,
+  ApplyBiometricIdentificationsResponse,
   AuthResponse,
+  BiometricApplyCandidateItem,
   ClassroomFaceDetectionResponse,
   ClassroomFaceIdentificationResponse,
   DisputeReviewPayload,
@@ -59,6 +61,8 @@ import {
   Role,
   StaffDisputeDetailResponse,
   StaffDisputeListResponse,
+  StartableTimetableSlot,
+  StartAttendanceSessionResponse,
   StudentActivityComparisonResponse,
   TimetableSlotItem,
   TimetableSlotWritePayload,
@@ -556,6 +560,7 @@ export const facultyApi = {
       today: string;
       faculty: { id: string; full_name: string; employee_code: string };
       classes: ScheduleItem[];
+      startable_slots?: StartableTimetableSlot[];
       summary: { scheduled: number; completed: number; attendance_rate: number; total_enrolled: number };
     }>('/faculty/today-classes');
     return res.data;
@@ -657,8 +662,19 @@ export const facultyApi = {
 };
 
 export const attendanceApi = {
+  startSession: async (payload: { class_session_id?: string; timetable_slot_id?: string }) => {
+    const res = await api.post<StartAttendanceSessionResponse>('/faculty/attendance/start', payload);
+    return res.data;
+  },
   getSession: async (sessionId: string) => {
     const res = await api.get<AttendanceSessionData>(`/faculty/attendance/${sessionId}`);
+    return res.data;
+  },
+  applyIdentifications: async (sessionId: string, detections: BiometricApplyCandidateItem[]) => {
+    const res = await api.post<ApplyBiometricIdentificationsResponse>(
+      `/faculty/attendance/${sessionId}/apply-identifications`,
+      { detections }
+    );
     return res.data;
   },
   overrideRecord: async (sessionId: string, recordId: string, status: AttendanceStatus, reason: string) => {

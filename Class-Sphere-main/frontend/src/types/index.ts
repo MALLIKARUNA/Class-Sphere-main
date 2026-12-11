@@ -820,6 +820,69 @@ export interface ClassroomFaceIdentificationResponse {
   note: string;
 }
 
+export interface StartableTimetableSlot {
+  timetable_slot_id: string;
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  section_id: string;
+  section_name: string;
+  room_number: string;
+  building: string;
+  scheduled_time: string | null;
+  scheduled_end: string | null;
+  day_of_week: string;
+  total_enrolled: number;
+}
+
+export interface StartAttendanceSessionResponse {
+  class_session_id: string;
+  attendance_session_id: string;
+  timetable_slot_id?: string | null;
+  session_status: string;
+  already_started: boolean;
+  total_enrolled: number;
+  initialized_unverified_count: number;
+}
+
+export interface BiometricApplyCandidateItem {
+  student_id: string;
+  detection_id?: string;
+  outcome: IdentificationOutcome;
+  confidence_score?: number | null;
+  selected_manually: boolean;
+  note?: string;
+}
+
+export interface AppliedAttendanceRecordResult {
+  record_id: string;
+  student_id: string;
+  roll_number: string;
+  student_name: string;
+  old_status: string;
+  new_status: 'PRESENT';
+  confidence_score?: number | null;
+  manual_override: boolean;
+  audit_recorded: boolean;
+}
+
+export interface ApplyBiometricIdentificationsResponse {
+  class_session_id: string;
+  attendance_session_id: string;
+  calibration_status: CalibrationStatus;
+  applied_count: number;
+  unchanged_present_count: number;
+  remaining_unverified_count: number;
+  present_count: number;
+  late_count: number;
+  unverified_count: number;
+  absent_count: number;
+  total_enrolled: number;
+  absent_auto_marked: boolean;
+  results: AppliedAttendanceRecordResult[];
+  note: string;
+}
+
 export interface AdminInstitutionProfile {
   id: string;
   code: string;

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, Camera, Clock, MapPin, Users, Activity } from 'lucide-react';
+import { Calendar, Camera, Clock, MapPin, Play, Users, Activity } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { SurfacePanel } from '../../components/ui/SurfacePanel';
 import { StatusPill } from '../../components/ui/StatusPill';
@@ -8,7 +8,7 @@ import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorState } from '../../components/ui/ErrorState';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { facultyApi } from '../../services/api';
+import { attendanceApi, facultyApi } from '../../services/api';
 import { useApiQuery } from '../../hooks/useApiQuery';
 import { TimetableDayOfWeek, TimetableSlotItem } from '../../types';
 
@@ -32,6 +32,23 @@ export const TodaysClasses: React.FC = () => {
     refetch: refetchWeekly,
   } = useApiQuery(() => facultyApi.getWeeklyTimetable(), []);
   const classes = data?.classes ?? [];
+  const startableSlots = data?.startable_slots ?? [];
+  const [startingKey, setStartingKey] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+
+  const handleStartSession = async (key: string, payload: { class_session_id?: string; timetable_slot_id?: string }) => {
+    setStartingKey(key);
+    setStartError(null);
+    try {
+      const opened = await attendanceApi.startSession(payload);
+      await refetch();
+      navigate(`/faculty/attendance?sessionId=${opened.class_session_id}`);
+    } catch (err: any) {
+      setStartError(err?.response?.data?.error?.message ?? 'Could not start attendance session.');
+    } finally {
+      setStartingKey(null);
+    }
+  };
 
   const weeklyByDay = useMemo(() => {
     const grouped: Record<TimetableDayOfWeek, TimetableSlotItem[]> = {
@@ -178,11 +195,17 @@ export const TodaysClasses: React.FC = () => {
 
       {activeTab === 'today' && loading && <LoadingState label="Loading today's classes..." />}
       {activeTab === 'today' && !loading && error && <ErrorState message={error} onRetry={refetch} />}
-      {activeTab === 'today' && !loading && !error && classes.length === 0 && (
+      {activeTab === 'today' && !loading && !error && classes.length === 0 && startableSlots.length === 0 && (
         <EmptyState title="No classes today" description="Nothing is timetabled for you today." />
       )}
 
-      {activeTab === 'today' && !loading && !error && classes.length > 0 && (
+      {activeTab === 'today' && startError && (
+        <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-800">
+          {startError}
+        </div>
+      )}
+
+      {activeTab === 'today' && !loading && !error && (classes.length > 0 || startableSlots.length > 0) && (
         <>
           <div className="p-4 rounded-2xl bg-surface-deep border border-glass-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-3">
@@ -293,15 +316,77 @@ export const TodaysClasses: React.FC = () => {
                     <Button variant="secondary" size="sm" onClick={() => navigate('/faculty/activity')}>
                       Activity
                     </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => navigate('/faculty/attendance')}
-                      leftIcon={<Camera className="w-3.5 h-3.5" />}
-                    >
-                      Attendance
-                    </Button>
+                    {!item.attendance_taken && item.status !== 'COMPLETED' && item.status !== 'CANCELLED' ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isLoading={startingKey === item.id}
+                        onClick={() => handleStartSession(item.id, { class_session_id: item.session_id ?? item.id })}
+                        leftIcon={<Play className="w-3.5 h-3.5" />}
+                      >
+                        Start Attendance Session
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => navigate(`/faculty/attendance?sessionId=${item.session_id ?? item.id}`)}
+                        leftIcon={<Camera className="w-3.5 h-3.5" />}
+                      >
+                        Attendance
+                      </Button>
+                    )}
                   </div>
+                </div>
+              </SurfacePanel>
+            ))}
+
+            {startableSlots.map((slot) => (
+              <SurfacePanel
+                key={slot.timetable_slot_id}
+                variant="deep"
+                className="p-6 sm:p-7 space-y-4 border border-glass-border"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-glass-border">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-teal px-2.5 py-1 rounded bg-teal/10 border border-teal/25">
+                      {slot.scheduled_time} – {slot.scheduled_end}
+                    </span>
+                    <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Section {slot.section_name}
+                    </span>
+                    <span className="text-xs text-text-muted">·</span>
+                    <span className="text-xs text-text-secondary flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-teal" />
+                      <span>{slot.room_number}</span>
+                    </span>
+                  </div>
+                  <StatusPill variant="info" label="SCHEDULED TIMETABLE SLOT" />
+                </div>
+
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1.5 max-w-xl">
+                    <h3 className="text-xl font-bold tracking-tight text-text-primary">
+                      {slot.subject_name}{' '}
+                      <span className="font-mono text-sm text-text-muted font-normal">({slot.subject_code})</span>
+                    </h3>
+                    <p className="text-xs text-text-secondary flex flex-wrap items-center gap-3">
+                      <span className="flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5" /> {slot.total_enrolled} enrolled
+                      </span>
+                      <span>Unstarted timetable slot · initializes UNVERIFIED roster on start</span>
+                    </p>
+                  </div>
+
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={startingKey === slot.timetable_slot_id}
+                    onClick={() => handleStartSession(slot.timetable_slot_id, { timetable_slot_id: slot.timetable_slot_id })}
+                    leftIcon={<Play className="w-3.5 h-3.5" />}
+                  >
+                    Start Attendance Session
+                  </Button>
                 </div>
               </SurfacePanel>
             ))}

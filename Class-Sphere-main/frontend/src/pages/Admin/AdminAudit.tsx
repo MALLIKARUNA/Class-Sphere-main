@@ -366,7 +366,7 @@ export const AdminAudit: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Institution Administration · Stage 7 Governance"
+        eyebrow="Institution Administration · Governance"
         title="Governance & Audit"
         subtitle="Inspect institution-wide and department-scoped SHA-256 hash-chained ledgers, verify metadata integrity, and review attendance override trails."
         actions={
@@ -401,7 +401,7 @@ export const AdminAudit: React.FC = () => {
         <div>
           <span className="font-semibold">Biometric Privacy Boundary Active:</span>{' '}
           {eventsData?.biometric_exclusion_note ||
-            'Biometric consent audit logs (biometric_consent_audit_logs) are intentionally excluded from Stage 7 governance feeds and APIs.'}
+            'Biometric consent audit logs (biometric_consent_audit_logs) are intentionally excluded from institutional governance feeds and APIs.'}
         </div>
       </div>
 

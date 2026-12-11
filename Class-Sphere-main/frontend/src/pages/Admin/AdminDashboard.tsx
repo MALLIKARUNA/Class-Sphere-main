@@ -1068,7 +1068,7 @@ export const AdminDashboard: React.FC = () => {
                     to="/admin/audit"
                     className="inline-flex items-center gap-1 font-medium text-teal hover:underline"
                   >
-                    <span>Open Governance &amp; Audit (Stage 7)</span>
+                    <span>Open Governance &amp; Audit</span>
                     <ArrowRight className="w-3 h-3" />
                   </Link>
                 </div>
@@ -1160,7 +1160,7 @@ export const AdminDashboard: React.FC = () => {
                 {
                   to: '/admin/audit',
                   title: 'Governance & Audit',
-                  eyebrow: 'Stage 7 Planned',
+                  eyebrow: 'Audit & Compliance',
                   stat: `${kpis.total_audit_blocks} ledger blocks`,
                   description:
                     'Full multi-department cryptographic chain verification and unscoped institution audit logs.',

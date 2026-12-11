@@ -8,7 +8,7 @@ and without modifying attendance records.
 from typing import List, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.face_detection import BoundingBox, NormalizedBoundingBox
 
@@ -106,3 +106,78 @@ class ClassroomFaceIdentificationResponse(BaseModel):
         "Phase 3B identification proposals only: faculty must review matches and uncertainties manually. "
         "No attendance records were created or modified."
     )
+
+
+class StartAttendanceSessionRequest(BaseModel):
+    class_session_id: Optional[UUID] = Field(
+        default=None, description="Existing SCHEDULED/IN_PROGRESS class_session UUID to open attendance for"
+    )
+    timetable_slot_id: Optional[UUID] = Field(
+        default=None, description="Published timetable_slot UUID for today when no class_session exists yet"
+    )
+
+    @model_validator(mode="after")
+    def _validate_exactly_one_target(self) -> "StartAttendanceSessionRequest":
+        has_cs = self.class_session_id is not None
+        has_ts = self.timetable_slot_id is not None
+        if has_cs == has_ts:
+            raise ValueError("Provide exactly one of class_session_id or timetable_slot_id.")
+        return self
+
+
+class StartAttendanceSessionResponse(BaseModel):
+    class_session_id: UUID
+    attendance_session_id: UUID
+    timetable_slot_id: Optional[UUID] = None
+    session_status: str
+    already_started: bool
+    total_enrolled: int = Field(..., ge=0)
+    initialized_unverified_count: int = Field(..., ge=0)
+
+
+class BiometricApplyCandidateItem(BaseModel):
+    student_id: UUID
+    detection_id: Optional[str] = Field(default=None, max_length=64)
+    outcome: IdentificationOutcome
+    confidence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    selected_manually: bool = False
+    note: Optional[str] = Field(default=None, max_length=250)
+
+    @model_validator(mode="after")
+    def _validate_score_when_proposed(self) -> "BiometricApplyCandidateItem":
+        if self.outcome in ("MATCHED", "UNCERTAIN") and self.confidence_score is None:
+            raise ValueError("confidence_score is required for MATCHED or UNCERTAIN identification items.")
+        return self
+
+
+class ApplyBiometricIdentificationsRequest(BaseModel):
+    detections: List[BiometricApplyCandidateItem] = Field(..., min_length=1, max_length=200)
+
+
+class AppliedAttendanceRecordResult(BaseModel):
+    record_id: UUID
+    student_id: UUID
+    roll_number: str
+    student_name: str
+    old_status: str
+    new_status: Literal["PRESENT"] = "PRESENT"
+    confidence_score: Optional[float] = None
+    manual_override: bool
+    audit_recorded: bool
+
+
+class ApplyBiometricIdentificationsResponse(BaseModel):
+    class_session_id: UUID
+    attendance_session_id: UUID
+    calibration_status: CalibrationStatus
+    applied_count: int = Field(..., ge=0)
+    unchanged_present_count: int = Field(..., ge=0)
+    remaining_unverified_count: int = Field(..., ge=0)
+    present_count: int = Field(..., ge=0)
+    late_count: int = Field(..., ge=0)
+    unverified_count: int = Field(..., ge=0)
+    absent_count: int = Field(..., ge=0)
+    total_enrolled: int = Field(..., ge=0)
+    absent_auto_marked: bool = False
+    results: List[AppliedAttendanceRecordResult]
+    note: str

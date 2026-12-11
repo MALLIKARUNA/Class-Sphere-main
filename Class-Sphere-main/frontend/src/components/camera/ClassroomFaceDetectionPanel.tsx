@@ -17,8 +17,10 @@ import { SurfacePanel } from '../ui/SurfacePanel';
 import { StatusPill } from '../ui/StatusPill';
 import { Button } from '../ui/Button';
 import { CameraCapture } from './CameraCapture';
-import { facultyApi } from '../../services/api';
+import { attendanceApi, facultyApi } from '../../services/api';
 import {
+  ApplyBiometricIdentificationsResponse,
+  BiometricApplyCandidateItem,
   BoundingBox,
   ClassroomFaceDetectionResponse,
   ClassroomFaceIdentificationResponse,
@@ -38,6 +40,13 @@ export interface ClassroomFaceDetectionPanelProps {
   isFinalized?: boolean;
   sectionName?: string;
   subjectCode?: string;
+  rosterRecords?: Array<{
+    student_id: string;
+    student_name: string;
+    roll_number: string;
+    status: string;
+  }>;
+  onRosterApplied?: () => void;
 }
 
 interface FaceCropPreviewProps {
@@ -113,6 +122,8 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
   isFinalized = false,
   sectionName,
   subjectCode,
+  rosterRecords = [],
+  onRosterApplied,
 }) => {
   const [sourceMode, setSourceMode] = useState<'upload' | 'camera'>('upload');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -133,7 +144,11 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
   const [idError, setIdError] = useState<string | null>(null);
   const [idResult, setIdResult] = useState<ClassroomFaceIdentificationResponse | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<'ALL' | IdentificationOutcome>('ALL');
-  const [reviewedByDetectionId, setReviewedByDetectionId] = useState<Record<string, string>>({});
+  const [confirmedByDetId, setConfirmedByDetId] = useState<Record<string, BiometricApplyCandidateItem>>({});
+  const [ignoredByDetId, setIgnoredByDetId] = useState<Record<string, boolean>>({});
+  const [isApplying, setIsApplying] = useState<boolean>(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [applyResult, setApplyResult] = useState<ApplyBiometricIdentificationsResponse | null>(null);
 
   useEffect(() => {
     return () => {
@@ -166,9 +181,24 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
   useEffect(() => {
     setIdResult(null);
     setIdError(null);
-    setReviewedByDetectionId({});
+    setConfirmedByDetId({});
+    setIgnoredByDetId({});
+    setApplyError(null);
+    setApplyResult(null);
     setActiveDetectionId(null);
   }, [sessionId]);
+
+  const resetReviewState = () => {
+    setResult(null);
+    setIdResult(null);
+    setErrorMessage(null);
+    setIdError(null);
+    setActiveDetectionId(null);
+    setConfirmedByDetId({});
+    setIgnoredByDetId({});
+    setApplyError(null);
+    setApplyResult(null);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -180,12 +210,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
     setSelectedFile(file);
     setCapturedDataUrl(null);
     setPreviewUrl(nextUrl);
-    setResult(null);
-    setIdResult(null);
-    setErrorMessage(null);
-    setIdError(null);
-    setActiveDetectionId(null);
-    setReviewedByDetectionId({});
+    resetReviewState();
   };
 
   const handleCameraCapture = (dataUrl: string) => {
@@ -195,12 +220,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
     setCapturedDataUrl(dataUrl);
     setSelectedFile(null);
     setPreviewUrl(dataUrl);
-    setResult(null);
-    setIdResult(null);
-    setErrorMessage(null);
-    setIdError(null);
-    setActiveDetectionId(null);
-    setReviewedByDetectionId({});
+    resetReviewState();
   };
 
   const handleClear = () => {
@@ -210,12 +230,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
     setSelectedFile(null);
     setCapturedDataUrl(null);
     setPreviewUrl(null);
-    setResult(null);
-    setIdResult(null);
-    setErrorMessage(null);
-    setIdError(null);
-    setActiveDetectionId(null);
-    setReviewedByDetectionId({});
+    resetReviewState();
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -257,6 +272,8 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
       return;
     }
     setIdError(null);
+    setApplyError(null);
+    setApplyResult(null);
     setIsIdentifying(true);
     setActiveDetectionId(null);
     try {
@@ -264,7 +281,26 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
       const response = await facultyApi.identifyClassroomStudents(sessionId, blob);
       setIdResult(response);
       setOutcomeFilter('ALL');
-      setReviewedByDetectionId({});
+      setIgnoredByDetId({});
+
+      // Only pre-stage calibrated MATCHED faces as PRESENT candidates; provisional/uncertain stay unconfirmed.
+      const preConfirmed: Record<string, BiometricApplyCandidateItem> = {};
+      if (response.calibration_status === 'CALIBRATED') {
+        const usedStudents = new Set<string>();
+        for (const det of response.detections) {
+          if (det.outcome === 'MATCHED' && det.matched_student && !usedStudents.has(det.matched_student.student_id)) {
+            usedStudents.add(det.matched_student.student_id);
+            preConfirmed[det.detection_id] = {
+              student_id: det.matched_student.student_id,
+              detection_id: det.detection_id,
+              outcome: 'MATCHED',
+              confidence_score: det.matched_student.similarity_score,
+              selected_manually: false,
+            };
+          }
+        }
+      }
+      setConfirmedByDetId(preConfirmed);
       if (response.detections.length > 0) {
         setActiveDetectionId(response.detections[0].detection_id);
       }
@@ -278,6 +314,76 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
       setIdResult(null);
     } finally {
       setIsIdentifying(false);
+    }
+  };
+
+  const handleSelectCandidate = (
+    det: IdentifiedClassroomFace,
+    studentId: string,
+    score: number | null,
+    selectedManually: boolean
+  ) => {
+    setApplyError(null);
+    setApplyResult(null);
+    setIgnoredByDetId((prev) => {
+      const next = { ...prev };
+      delete next[det.detection_id];
+      return next;
+    });
+    setConfirmedByDetId((prev) => ({
+      ...prev,
+      [det.detection_id]: {
+        student_id: studentId,
+        detection_id: det.detection_id,
+        outcome: det.outcome,
+        confidence_score: score,
+        selected_manually: selectedManually,
+      },
+    }));
+  };
+
+  const handleClearDetectionChoice = (detId: string, markIgnored = false) => {
+    setApplyError(null);
+    setApplyResult(null);
+    setConfirmedByDetId((prev) => {
+      const next = { ...prev };
+      delete next[detId];
+      return next;
+    });
+    setIgnoredByDetId((prev) => {
+      const next = { ...prev };
+      if (markIgnored) next[detId] = true;
+      else delete next[detId];
+      return next;
+    });
+  };
+
+  const confirmedEntries = Object.values(confirmedByDetId);
+  const confirmedStudentOwners = new Map<string, string>();
+  for (const [detId, item] of Object.entries(confirmedByDetId)) {
+    if (!confirmedStudentOwners.has(item.student_id)) {
+      confirmedStudentOwners.set(item.student_id, detId);
+    }
+  }
+
+  const handleApplyToRoster = async () => {
+    if (!sessionId || confirmedEntries.length === 0) return;
+    setApplyError(null);
+    setApplyResult(null);
+    setIsApplying(true);
+    try {
+      const res = await attendanceApi.applyIdentifications(sessionId, confirmedEntries);
+      setApplyResult(res);
+      onRosterApplied?.();
+    } catch (err: any) {
+      const serverMsg =
+        err?.response?.data?.error?.message ||
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Could not apply confirmed biometric matches to the roster.';
+      setApplyError(String(serverMsg));
+    } finally {
+      setIsApplying(false);
     }
   };
 
@@ -358,7 +464,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
           {idStatus?.identification_enabled ? (
             <ShieldCheck className="w-4 h-4 text-teal shrink-0 mt-0.5" />
           ) : (
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <ShieldAlert className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
           )}
           <div className="space-y-0.5">
             <p className="font-semibold">
@@ -499,13 +605,13 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
 
       {/* Error Banners */}
       {errorMessage && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-200 text-xs flex items-center gap-2.5">
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-800 text-xs flex items-center gap-2.5">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{errorMessage}</span>
         </div>
       )}
       {idError && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-200 text-xs flex items-center gap-2.5">
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-800 text-xs flex items-center gap-2.5">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{idError}</span>
         </div>
@@ -517,20 +623,20 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
           <div
             className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
               idResult.calibration_status === 'PROVISIONAL_UNVALIDATED'
-                ? 'bg-amber-500/10 border-amber-500/30 text-amber-100'
-                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-100'
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-900'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-900'
             }`}
           >
             {idResult.calibration_status === 'PROVISIONAL_UNVALIDATED' ? (
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             )}
             <div className="space-y-0.5">
               <p className="font-semibold">
                 Calibration Mode: {idResult.calibration_status} · Attendance Modified: {String(idResult.attendance_modified)}
               </p>
-              <p className="opacity-90">{idResult.note}</p>
+              <p className="opacity-95">{idResult.note}</p>
             </div>
           </div>
 
@@ -540,8 +646,8 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
               { label: 'Consented', value: idResult.summary.registered_consented_count },
               { label: 'Detected', value: idResult.summary.detected_faces_count },
               { label: 'Aligned', value: idResult.summary.aligned_faces_count },
-              { label: 'Matched', value: idResult.summary.matched_count, tone: 'text-emerald-400' },
-              { label: 'Uncertain', value: idResult.summary.uncertain_count, tone: 'text-amber-400' },
+              { label: 'Matched', value: idResult.summary.matched_count, tone: 'text-emerald-700' },
+              { label: 'Uncertain', value: idResult.summary.uncertain_count, tone: 'text-amber-800' },
               { label: 'Unknown', value: idResult.summary.unknown_count, tone: 'text-text-muted' },
               { label: 'Latency', value: `${idResult.processing_time_ms.toFixed(0)} ms` },
             ].map((kpi) => (
@@ -711,8 +817,8 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                 <div className="grid grid-cols-1 gap-2.5 max-h-[520px] overflow-y-auto pr-1">
                   {filteredIdDetections.map((det) => {
                     const isActive = activeDetectionId === det.detection_id;
-                    const chosenStudentId =
-                      reviewedByDetectionId[det.detection_id] ?? det.matched_student?.student_id;
+                    const confirmed = confirmedByDetId[det.detection_id];
+                    const isIgnored = Boolean(ignoredByDetId[det.detection_id]);
 
                     return (
                       <div
@@ -734,7 +840,11 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                           <div className="flex-1 min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center justify-between gap-1.5">
                               <span className="text-xs font-bold text-text-primary">{det.detection_id}</span>
-                              <StatusPill variant={outcomePillVariant(det.outcome)} label={det.outcome} />
+                              <div className="flex items-center gap-1.5">
+                                {confirmed && <StatusPill variant="present" label="STAGED PRESENT" />}
+                                {isIgnored && !confirmed && <StatusPill variant="neutral" label="UNCLASSIFIED" />}
+                                <StatusPill variant={outcomePillVariant(det.outcome)} label={det.outcome} />
+                              </div>
                             </div>
                             <div className="text-[11px] font-mono text-text-muted flex flex-wrap gap-x-2 gap-y-0.5">
                               <span>Det {(det.detection_confidence * 100).toFixed(0)}%</span>
@@ -743,7 +853,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                               {det.face_quality_score !== null && det.face_quality_score !== undefined && (
                                 <>
                                   <span>·</span>
-                                  <span>Blur var {det.face_quality_score.toFixed(1)}</span>
+                                  <span>Sharpness var {det.face_quality_score.toFixed(1)}</span>
                                 </>
                               )}
                             </div>
@@ -754,42 +864,84 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                         </div>
 
                         {det.matched_student && (
-                          <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs">
+                          <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs space-y-2">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-emerald-300">{det.matched_student.full_name}</span>
-                              <span className="font-mono text-emerald-300">
+                              <span className="font-bold text-emerald-800">{det.matched_student.full_name}</span>
+                              <span className="font-mono text-emerald-800">
                                 {(det.matched_student.similarity_score * 100).toFixed(1)}%
                               </span>
                             </div>
-                            <p className="text-[11px] text-text-muted">
+                            <p className="text-[11px] text-text-secondary">
                               Roll {det.matched_student.roll_number} · {det.matched_student.enrollment_number}
                               {det.matched_student.margin_to_second !== null &&
                               det.matched_student.margin_to_second !== undefined
                                 ? ` · Margin +${det.matched_student.margin_to_second.toFixed(3)}`
                                 : ''}
                             </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              <Button
+                                variant={confirmed?.student_id === det.matched_student.student_id ? 'primary' : 'secondary'}
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const ms = det.matched_student!;
+                                  const owner = confirmedStudentOwners.get(ms.student_id);
+                                  if (owner && owner !== det.detection_id) return;
+                                  handleSelectCandidate(det, ms.student_id, ms.similarity_score, false);
+                                }}
+                                disabled={
+                                  Boolean(confirmedStudentOwners.get(det.matched_student.student_id)) &&
+                                  confirmedStudentOwners.get(det.matched_student.student_id) !== det.detection_id
+                                }
+                              >
+                                {confirmed?.student_id === det.matched_student.student_id
+                                  ? 'Confirmed PRESENT ✓'
+                                  : 'Confirm Match (PRESENT)'}
+                              </Button>
+                              {confirmed?.student_id === det.matched_student.student_id && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleClearDetectionChoice(det.detection_id, true);
+                                  }}
+                                >
+                                  Leave Unclassified
+                                </Button>
+                              )}
+                            </div>
                           </div>
                         )}
 
                         {det.candidates.length > 0 && (
                           <div className="space-y-1">
                             <span className="text-[10px] uppercase tracking-wider text-text-muted block">
-                              Top Consented Candidates (Click to note for manual roster marking)
+                              Consented Candidates (Select to confirm PRESENT)
                             </span>
                             {det.candidates.map((cand) => {
-                              const picked = chosenStudentId === cand.student_id;
+                              const picked = confirmed?.student_id === cand.student_id;
+                              const otherOwner = confirmedStudentOwners.get(cand.student_id);
+                              const takenElsewhere = Boolean(otherOwner && otherOwner !== det.detection_id);
                               return (
                                 <button
                                   key={cand.student_id}
                                   type="button"
+                                  disabled={takenElsewhere}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setReviewedByDetectionId((prev) => ({
-                                      ...prev,
-                                      [det.detection_id]: cand.student_id,
-                                    }));
+                                    if (picked) {
+                                      handleClearDetectionChoice(det.detection_id, true);
+                                    } else {
+                                      handleSelectCandidate(
+                                        det,
+                                        cand.student_id,
+                                        cand.similarity_score,
+                                        det.matched_student?.student_id !== cand.student_id
+                                      );
+                                    }
                                   }}
-                                  className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between transition-colors ${
+                                  className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                                     picked
                                       ? 'border-teal bg-teal/15 text-text-primary font-semibold'
                                       : 'border-glass-border bg-canvas-bg/40 text-text-secondary hover:border-teal/40'
@@ -797,6 +949,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                                 >
                                   <span className="truncate">
                                     {cand.full_name} ({cand.roll_number})
+                                    {takenElsewhere ? ` · picked on ${otherOwner}` : ''}
                                   </span>
                                   <span className="font-mono ml-2 shrink-0">
                                     {(cand.similarity_score * 100).toFixed(1)}%
@@ -807,15 +960,88 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                           </div>
                         )}
 
-                        {det.outcome === 'UNKNOWN' && det.candidates.length === 0 && (
-                          <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
-                            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-                            <span>No enrolled registered candidate cleared similarity threshold. Verify manually.</span>
+                        {det.candidates.length === 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
+                              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>Unclassified face — unmatched students stay UNVERIFIED unless assigned.</span>
+                            </div>
+                            {rosterRecords.length > 0 && (
+                              <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-2">
+                                <select
+                                  aria-label={`Assign roster student for ${det.detection_id}`}
+                                  value={confirmed?.student_id ?? ''}
+                                  onChange={(e) => {
+                                    const sid = e.target.value;
+                                    if (!sid) {
+                                      handleClearDetectionChoice(det.detection_id, true);
+                                    } else {
+                                      handleSelectCandidate(det, sid, null, true);
+                                    }
+                                  }}
+                                  className="flex-1 h-8 bg-surface-deep text-text-primary text-[11px] rounded-lg border border-input-border px-2 focus-ring"
+                                >
+                                  <option value="">Leave Unclassified (do not mark ABSENT)</option>
+                                  {rosterRecords.map((rec) => {
+                                    const otherOwner = confirmedStudentOwners.get(rec.student_id);
+                                    const taken = Boolean(otherOwner && otherOwner !== det.detection_id);
+                                    return (
+                                      <option key={rec.student_id} value={rec.student_id} disabled={taken}>
+                                        {rec.roll_number} · {rec.student_name} ({rec.status})
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
                     );
                   })}
+                </div>
+
+                {/* Review Summary & Apply Action Bar */}
+                <div className="p-3.5 rounded-xl bg-surface-raised border border-glass-border space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-text-primary">
+                      Staged for PRESENT: {confirmedEntries.length} student{confirmedEntries.length === 1 ? '' : 's'}
+                    </span>
+                    <span className="text-[11px] text-text-muted">
+                      Unmatched students remain UNVERIFIED · Never auto-marked ABSENT
+                    </span>
+                  </div>
+
+                  {applyError && (
+                    <div role="alert" className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-800 text-[11px]">
+                      {applyError}
+                    </div>
+                  )}
+
+                  {applyResult && (
+                    <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-900 text-[11px] space-y-0.5">
+                      <p className="font-semibold">
+                        Applied {applyResult.applied_count} confirmed record{applyResult.applied_count === 1 ? '' : 's'} as PRESENT ({applyResult.unchanged_present_count} unchanged).
+                      </p>
+                      <p>
+                        Roster now: {applyResult.present_count} PRESENT · {applyResult.remaining_unverified_count} UNVERIFIED · Auto-ABSENT: {String(applyResult.absent_auto_marked)}
+                      </p>
+                    </div>
+                  )}
+
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={isApplying}
+                    disabled={!sessionId || isFinalized || confirmedEntries.length === 0 || isApplying}
+                    onClick={handleApplyToRoster}
+                    leftIcon={<CheckCircle2 className="w-4 h-4" />}
+                    className="w-full justify-center"
+                  >
+                    {isApplying
+                      ? 'Applying to Roster...'
+                      : `Apply Reviewed Matches to Roster (${confirmedEntries.length})`}
+                  </Button>
                 </div>
               </>
             ) : (
@@ -831,7 +1057,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                     <strong>Identify Enrolled Students (Phase 3B)</strong> when enabled on a live session.
                   </div>
                 ) : result.detections.length === 0 ? (
-                  <div className="p-6 rounded-xl border border-amber-500/25 bg-amber-500/10 text-center text-xs text-amber-200">
+                  <div className="p-6 rounded-xl border border-amber-500/25 bg-amber-500/10 text-center text-xs text-amber-900">
                     No faces exceeded {Math.round(confidenceThreshold * 100)}% confidence. Try lowering the threshold or using a clearer classroom photo.
                   </div>
                 ) : (

@@ -125,7 +125,7 @@ export const StudentOverview: React.FC = () => {
           <AlertTriangle className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h4 className="text-sm font-semibold text-amber-800">Attendance Advisory: Below Minimum Threshold</h4>
-            <p className="text-xs text-amber-200/80 leading-relaxed">
+            <p className="text-xs text-amber-900/90 leading-relaxed">
               Your overall attendance is currently {overall_attendance.percentage}% ({overall_attendance.attended_sessions} of {overall_attendance.total_sessions} sessions attended). Institutional guidelines require minimum 75% attendance for examination eligibility.
             </p>
           </div>

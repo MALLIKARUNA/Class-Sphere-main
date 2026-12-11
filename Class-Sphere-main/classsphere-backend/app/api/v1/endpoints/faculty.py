@@ -24,8 +24,12 @@ from app.schemas.dispute import (
 )
 from app.schemas.face_detection import ClassroomFaceDetectionResponse
 from app.schemas.face_identification import (
+    ApplyBiometricIdentificationsRequest,
+    ApplyBiometricIdentificationsResponse,
     ClassroomFaceIdentificationResponse,
     IdentificationStatusResponse,
+    StartAttendanceSessionRequest,
+    StartAttendanceSessionResponse,
 )
 from app.schemas.timetable import FacultyWeeklyTimetableResponse
 from app.services import dispute_service, portal_service, timetable_service
@@ -170,6 +174,26 @@ async def review_dispute(
     )
 
 
+@router.post(
+    "/attendance/start",
+    response_model=StartAttendanceSessionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Start or open an IN_PROGRESS class attendance session with UNVERIFIED roster records",
+)
+async def start_attendance(
+    payload: StartAttendanceSessionRequest,
+    user: AuthenticatedUser = Depends(require_staff),
+    session: AsyncSession = Depends(get_authenticated_db_session),
+) -> StartAttendanceSessionResponse:
+    result = await portal_service.start_attendance_session(
+        session,
+        user,
+        class_session_id=payload.class_session_id,
+        timetable_slot_id=payload.timetable_slot_id,
+    )
+    return StartAttendanceSessionResponse(**result)
+
+
 @router.get("/attendance/{session_id}", summary="Attendance session detail with roster")
 async def attendance_detail(
     session_id: str,
@@ -246,6 +270,30 @@ async def get_face_identification_status(
     _user: AuthenticatedUser = Depends(require_staff),
 ) -> IdentificationStatusResponse:
     return classroom_identification_service.get_identification_status()
+
+
+@router.post(
+    "/attendance/{session_id}/apply-identifications",
+    response_model=ApplyBiometricIdentificationsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Apply faculty-reviewed biometric candidate confirmations as PRESENT without auto-marking ABSENT",
+)
+async def apply_biometric_identifications(
+    session_id: str,
+    payload: ApplyBiometricIdentificationsRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(require_staff),
+    session: AsyncSession = Depends(get_authenticated_db_session),
+) -> ApplyBiometricIdentificationsResponse:
+    client_ip = request.client.host if request.client else None
+    result = await portal_service.apply_biometric_identifications(
+        session,
+        current_user,
+        session_id,
+        payload.detections,
+        ip_address=client_ip,
+    )
+    return ApplyBiometricIdentificationsResponse(**result)
 
 
 @router.post(

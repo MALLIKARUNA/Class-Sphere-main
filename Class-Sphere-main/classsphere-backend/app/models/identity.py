@@ -15,6 +15,7 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("department_id", "id", name="uq_users_dept_id"),
+        UniqueConstraint("institution_id", "id", name="uq_users_institution_id"),
     )
 
     institution_id: Mapped[uuid.UUID] = mapped_column(

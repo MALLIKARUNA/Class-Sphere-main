@@ -52,8 +52,9 @@ def test_app_role_attributes(admin_conn):
             ORDER BY tablename;
         """)
         tables = cur.fetchall()
-        assert len(tables) == 28, f"Expected exactly 28 canonical & biometric tables, found {len(tables)}"
+        assert len(tables) == 29, f"Expected exactly 29 canonical, governance & biometric tables, found {len(tables)}"
         table_names = {t["tablename"] for t in tables}
+        assert "institution_audit_ledger" in table_names
         assert "student_face_registrations" in table_names
         assert "biometric_consent_audit_logs" in table_names
 

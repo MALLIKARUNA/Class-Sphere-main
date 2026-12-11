@@ -531,12 +531,14 @@ export interface CatalogSubjectItem {
   code: string;
   name: string;
   credits: number;
+  is_active?: boolean;
 }
 
 export interface CatalogSectionItem {
   id: string;
   name: string;
   batch_name: string;
+  is_active?: boolean;
 }
 
 export interface TimetableCatalog {
@@ -871,6 +873,9 @@ export interface AdminDepartmentDetailResponse extends AdminDepartmentSummary {
   student_profiles_count: number;
   audit_blocks_count: number;
   audit_chain_valid: boolean;
+  audit_modern_status: ModernLedgerStatus;
+  audit_legacy_seed_blocks: number;
+  audit_modern_blocks: number;
   recent_audits: AdminDepartmentAuditSummary[];
 }
 
@@ -948,6 +953,10 @@ export interface AdminUserMutationResponse extends AdminUserSummary {
   audit_ledger_hash: string | null;
   audit_recorded: boolean;
   audit_note: string | null;
+  institution_audit_block_index: number | null;
+  institution_audit_ledger_hash: string | null;
+  institution_audit_recorded: boolean;
+  audit_scope: 'DEPARTMENT' | 'INSTITUTION' | 'NONE';
 }
 
 export interface AdminUserCreatePayload {
@@ -973,6 +982,585 @@ export interface AdminUserRolesUpdatePayload {
 
 export interface AdminUserPasswordResetPayload {
   new_password: string;
+}
+
+// Stage 5: Academic Management Types
+export type AcademicStatus = 'ACTIVE' | 'SUSPENDED' | 'ALUMNI';
+
+export interface Stage5AuditMetadata {
+  audit_block_index: number | null;
+  audit_ledger_hash: string | null;
+  audit_recorded: boolean;
+}
+
+export interface AdminAcademicBatchSummary {
+  id: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  name: string;
+  start_year: number;
+  end_year: number;
+  is_active: boolean;
+  sections_count: number;
+  active_sections_count: number;
+  students_count: number;
+  active_students_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminAcademicBatchListResponse {
+  batches: AdminAcademicBatchSummary[];
+  total_count: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export type AdminAcademicBatchMutationResponse = AdminAcademicBatchSummary & Stage5AuditMetadata;
+
+export interface AdminAcademicBatchCreatePayload {
+  department_id: string;
+  name: string;
+  start_year: number;
+  end_year: number;
+  is_active?: boolean;
+}
+
+export interface AdminAcademicBatchUpdatePayload {
+  name?: string;
+  start_year?: number;
+  end_year?: number;
+  is_active?: boolean;
+}
+
+export interface AdminSectionSummary {
+  id: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  batch_id: string;
+  batch_name: string;
+  batch_is_active: boolean;
+  name: string;
+  is_active: boolean;
+  students_count: number;
+  active_students_count: number;
+  in_progress_sessions_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminSectionListResponse {
+  sections: AdminSectionSummary[];
+  total_count: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export type AdminSectionMutationResponse = AdminSectionSummary & Stage5AuditMetadata;
+
+export interface AdminSectionCreatePayload {
+  department_id: string;
+  batch_id: string;
+  name: string;
+  is_active?: boolean;
+}
+
+export interface AdminSectionUpdatePayload {
+  name?: string;
+  is_active?: boolean;
+}
+
+export interface AdminSubjectSummary {
+  id: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  code: string;
+  name: string;
+  credits: number;
+  syllabus_version: string;
+  is_active: boolean;
+  published_slots_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminSubjectListResponse {
+  subjects: AdminSubjectSummary[];
+  total_count: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export type AdminSubjectMutationResponse = AdminSubjectSummary & Stage5AuditMetadata;
+
+export interface AdminSubjectCreatePayload {
+  department_id: string;
+  code: string;
+  name: string;
+  credits: number;
+  syllabus_version?: string;
+  is_active?: boolean;
+}
+
+export interface AdminSubjectUpdatePayload {
+  code?: string;
+  name?: string;
+  credits?: number;
+  syllabus_version?: string;
+  is_active?: boolean;
+}
+
+export interface AdminUnprovisionedUserItem {
+  user_id: string;
+  email: string;
+  full_name: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  roles: Role[];
+  is_active: boolean;
+}
+
+export interface AdminUnprovisionedUsersResponse {
+  users: AdminUnprovisionedUserItem[];
+  total_count: number;
+}
+
+export interface AdminFacultyProfileSummary {
+  id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  user_is_active: boolean;
+  is_demo_fixture: boolean;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  employee_code: string;
+  designation: string;
+  max_weekly_hours: number;
+  is_active: boolean;
+  published_slots_count: number;
+  in_progress_sessions_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminFacultyProfileListResponse {
+  faculty_profiles: AdminFacultyProfileSummary[];
+  total_count: number;
+  active_count: number;
+  inactive_count: number;
+}
+
+export type AdminFacultyProfileMutationResponse = AdminFacultyProfileSummary & Stage5AuditMetadata;
+
+export interface AdminFacultyProfileCreatePayload {
+  department_id: string;
+  user_id: string;
+  employee_code: string;
+  designation: string;
+  max_weekly_hours: number;
+  is_active?: boolean;
+}
+
+export interface AdminFacultyProfileUpdatePayload {
+  employee_code?: string;
+  designation?: string;
+  max_weekly_hours?: number;
+  is_active?: boolean;
+}
+
+export interface AdminStudentProfileSummary {
+  id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  user_is_active: boolean;
+  is_demo_fixture: boolean;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  batch_id: string;
+  batch_name: string;
+  section_id: string;
+  section_name: string;
+  section_is_active: boolean;
+  roll_number: string;
+  enrollment_number: string;
+  academic_status: AcademicStatus;
+  attendance_records_count: number;
+  disputes_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminStudentProfileListResponse {
+  student_profiles: AdminStudentProfileSummary[];
+  total_count: number;
+  active_count: number;
+  suspended_count: number;
+  alumni_count: number;
+}
+
+export interface AdminStudentProfileMutationResponse
+  extends AdminStudentProfileSummary,
+    Stage5AuditMetadata {
+  impact_warnings: string[];
+}
+
+export interface AdminStudentProfileCreatePayload {
+  department_id: string;
+  user_id: string;
+  section_id: string;
+  roll_number: string;
+  enrollment_number: string;
+  academic_status?: AcademicStatus;
+}
+
+export interface AdminStudentProfileUpdatePayload {
+  section_id?: string;
+  roll_number?: string;
+  enrollment_number?: string;
+  academic_status?: AcademicStatus;
+  confirm_section_transfer?: boolean;
+  confirm_roll_number_change?: boolean;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Stage 6: Institution Admin Dashboard Types                                */
+/* ------------------------------------------------------------------------- */
+
+export type ModernLedgerStatus = 'VERIFIED' | 'LEGACY_ONLY' | 'ANOMALY_DETECTED' | 'EMPTY';
+export type AuditBlockFormat = 'MODERN' | 'LEGACY_SEED' | 'ANOMALY';
+
+export interface AdminDashboardDepartmentOption {
+  id: string;
+  code: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface AdminDashboardKpis {
+  total_departments: number;
+  active_departments: number;
+  inactive_departments: number;
+  departments_with_published_timetable: number;
+  departments_without_hod: number;
+
+  total_users: number;
+  active_users: number;
+  inactive_users: number;
+  multi_role_users: number;
+  unassigned_department_users: number;
+  non_admin_unassigned_users: number;
+
+  admin_role_users: number;
+  hod_role_users: number;
+  faculty_role_users: number;
+  student_role_users: number;
+  active_admin_role_users: number;
+  active_hod_role_users: number;
+  active_faculty_role_users: number;
+  active_student_role_users: number;
+
+  total_faculty_profiles: number;
+  active_faculty_profiles: number;
+  inactive_faculty_profiles: number;
+  total_student_profiles: number;
+  active_student_profiles: number;
+  suspended_student_profiles: number;
+  alumni_student_profiles: number;
+
+  unprovisioned_students: number;
+  unprovisioned_faculty: number;
+  unprovisioned_total: number;
+
+  total_batches: number;
+  active_batches: number;
+  total_sections: number;
+  active_sections: number;
+  total_subjects: number;
+  active_subjects: number;
+  total_classrooms: number;
+  active_classrooms: number;
+  camera_classrooms: number;
+
+  total_class_sessions: number;
+  conducted_sessions: number;
+  live_sessions_now: number;
+  sessions_with_attendance: number;
+  finalized_sessions: number;
+  attendance_capture_rate: number;
+
+  sessions_today: number;
+  sessions_today_captured: number;
+  today_attendance_capture_rate: number;
+  today_attendance_records: number;
+  today_student_attendance_percentage: number;
+
+  total_attendance_records: number;
+  present_records: number;
+  late_records: number;
+  unverified_records: number;
+  absent_records: number;
+  student_attendance_percentage: number;
+  latest_session_date?: string | null;
+
+  open_sos_incidents: number;
+  total_sos_incidents: number;
+  open_department_alerts: number;
+  total_department_alerts: number;
+  pending_attendance_disputes: number;
+  total_attendance_disputes: number;
+
+  biometric_registered_students: number;
+  biometric_revoked_students: number;
+  biometric_coverage_percentage: number;
+
+  total_audit_blocks: number;
+  sampled_audit_blocks: number;
+  legacy_seed_blocks_in_sample: number;
+  modern_blocks_in_sample: number;
+  modern_verified_blocks_in_sample: number;
+  modern_anomaly_blocks_in_sample: number;
+  modern_ledger_status: ModernLedgerStatus;
+}
+
+export interface AdminDashboardTrendPoint {
+  session_date: string;
+  total_sessions: number;
+  captured_sessions: number;
+  attendance_capture_rate: number;
+  present_count: number;
+  late_count: number;
+  unverified_count: number;
+  absent_count: number;
+  total_records: number;
+  student_attendance_percentage: number;
+}
+
+export interface AdminDashboardDepartmentComparison {
+  id: string;
+  code: string;
+  name: string;
+  is_active: boolean;
+  total_users: number;
+  active_users: number;
+  hod_count: number;
+  faculty_count: number;
+  student_count: number;
+  active_faculty_profiles: number;
+  active_student_profiles: number;
+  unprovisioned_users: number;
+  batches_count: number;
+  sections_count: number;
+  subjects_count: number;
+  classrooms_count: number;
+  camera_classrooms_count: number;
+  has_published_timetable: boolean;
+  published_academic_term?: string | null;
+  conducted_sessions: number;
+  sessions_with_attendance: number;
+  attendance_capture_rate: number;
+  student_attendance_percentage: number;
+  open_alerts_count: number;
+  pending_disputes_count: number;
+  open_sos_count: number;
+  biometric_registered_count: number;
+  audit_blocks_total: number;
+  audit_legacy_seed_blocks_in_sample: number;
+  audit_modern_blocks_in_sample: number;
+  audit_modern_status: ModernLedgerStatus;
+}
+
+export interface AdminDashboardWatchItem {
+  id: string;
+  source: 'SOS' | 'ALERT' | 'DISPUTE' | 'GOVERNANCE';
+  department_id?: string | null;
+  department_code?: string | null;
+  code?: string | null;
+  severity: string;
+  status: string;
+  title: string;
+  detail?: string | null;
+  created_at?: string | null;
+}
+
+export interface AdminDashboardAuditItem {
+  department_id: string;
+  department_code: string;
+  block_index: number;
+  event?: string | null;
+  endorsed_by: string;
+  ledger_hash_preview: string;
+  block_format: AuditBlockFormat;
+  created_at: string;
+}
+
+export interface AdminDashboardResponse {
+  institution: AdminInstitutionProfile;
+  scope_mode: 'INSTITUTION' | 'DEPARTMENT';
+  selected_department_id?: string | null;
+  selected_department_code?: string | null;
+  selected_department_name?: string | null;
+  campus_date: string;
+  departments: AdminDashboardDepartmentOption[];
+  kpis: AdminDashboardKpis;
+  attendance_trend: AdminDashboardTrendPoint[];
+  department_breakdown: AdminDashboardDepartmentComparison[];
+  attention_queue: AdminDashboardWatchItem[];
+  recent_audits: AdminDashboardAuditItem[];
+  audit_governance_note: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Stage 7: Governance & Audit Types                                         */
+/* ------------------------------------------------------------------------- */
+
+export type AuditScopeFilter = 'ALL' | 'INSTITUTION' | 'DEPARTMENT';
+export type AuditLedgerScope = 'INSTITUTION' | 'DEPARTMENT';
+export type PaginationDirection = 'next' | 'prev';
+export type ActorSnapshotStatus =
+  | 'IMMUTABLE_SNAPSHOT'
+  | 'PARTIAL_LEGACY_SNAPSHOT'
+  | 'NO_HISTORICAL_SNAPSHOT';
+export type LedgerVerifyTarget = 'ALL' | 'INSTITUTION' | 'DEPARTMENT';
+
+export interface AdminAuditEventItem {
+  ledger_scope: AuditLedgerScope;
+  row_id: string;
+  institution_id: string;
+  department_id?: string | null;
+  department_code?: string | null;
+  department_name?: string | null;
+  block_index: number;
+  event_type: string;
+  historical_actor_name?: string | null;
+  historical_actor_email?: string | null;
+  historical_actor_role?: string | null;
+  actor_snapshot_status: ActorSnapshotStatus;
+  actor_user_id?: string | null;
+  target_user_id?: string | null;
+  target_department_id?: string | null;
+  block_format: AuditBlockFormat;
+  previous_hash: string;
+  payload_hash: string;
+  ledger_hash: string;
+  report_metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AdminAuditEventsResponse {
+  scope: AuditScopeFilter;
+  events: AdminAuditEventItem[];
+  total_count: number;
+  limit: number;
+  offset_used?: number | null;
+  next_cursor?: string | null;
+  prev_cursor?: string | null;
+  has_more: boolean;
+  has_prev: boolean;
+  biometric_consent_excluded: boolean;
+  biometric_exclusion_note: string;
+}
+
+export interface AdminAuditTablePrivilegeReport {
+  table_name: string;
+  owner: string;
+  rls_enabled: boolean;
+  rls_forced: boolean;
+  public_grants: string[];
+  app_role_grants: string[];
+  append_only_verified: boolean;
+}
+
+export interface AdminAuditLedgerInventoryItem {
+  ledger_scope: AuditLedgerScope;
+  department_id?: string | null;
+  department_code?: string | null;
+  department_name?: string | null;
+  total_blocks: number;
+  latest_block_index?: number | null;
+  latest_ledger_hash?: string | null;
+  latest_created_at?: string | null;
+  recent_status: ModernLedgerStatus | string;
+  legacy_seed_blocks_in_sample: number;
+  modern_verified_blocks_in_sample: number;
+  anomaly_blocks_in_sample: number;
+}
+
+export interface AdminAuditLedgersResponse {
+  institution_ledger: AdminAuditLedgerInventoryItem;
+  department_ledgers: AdminAuditLedgerInventoryItem[];
+  privilege_posture: AdminAuditTablePrivilegeReport[];
+  total_ledgers: number;
+  total_blocks_across_ledgers: number;
+  biometric_consent_excluded: boolean;
+}
+
+export interface AdminAuditVerifyRequest {
+  target_scope: LedgerVerifyTarget;
+  department_id?: string | null;
+}
+
+export interface AdminAuditVerifyAnomaly {
+  block_index: number;
+  anomaly_code: string;
+  detail: string;
+}
+
+export interface AdminAuditVerifyLedgerResult {
+  ledger_scope: AuditLedgerScope;
+  department_id?: string | null;
+  department_code?: string | null;
+  department_name?: string | null;
+  total_blocks: number;
+  legacy_seed_blocks: number;
+  modern_blocks: number;
+  modern_verified_blocks: number;
+  anomaly_blocks: number;
+  overall_status: ModernLedgerStatus | string;
+  is_integrity_ok: boolean;
+  anomalies: AdminAuditVerifyAnomaly[];
+}
+
+export interface AdminAuditVerifyResponse {
+  verified_at: string;
+  target_scope: LedgerVerifyTarget;
+  overall_integrity_ok: boolean;
+  results: AdminAuditVerifyLedgerResult[];
+}
+
+export interface AdminAttendanceOverrideItem {
+  id: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  attendance_record_id: string;
+  student_id: string;
+  roll_number: string;
+  student_name: string;
+  actor_user_id?: string | null;
+  actor_name?: string | null;
+  actor_email?: string | null;
+  old_status: string;
+  new_status: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface AdminAttendanceOverridesResponse {
+  overrides: AdminAttendanceOverrideItem[];
+  total_count: number;
+  limit: number;
+  next_cursor?: string | null;
+  prev_cursor?: string | null;
+  has_more: boolean;
+  has_prev: boolean;
 }
 
 

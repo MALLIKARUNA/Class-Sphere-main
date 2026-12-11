@@ -455,8 +455,11 @@ async def test_create_users_decoupled_from_stage5_roles_and_audit_honesty(async_
     assert stu_body["full_name"] == "Stage4 EmptyDept Student"
     assert stu_body["roles"] == ["STUDENT"]
     assert stu_body["academic_profile_mode"] == "DEFERRED_TO_STAGE5"
-    assert stu_body["audit_recorded"] is True
-    assert stu_body["audit_block_index"] == 1
+    assert stu_body["audit_recorded"] is False
+    assert stu_body["audit_block_index"] is None
+    assert stu_body["institution_audit_recorded"] is True
+    assert stu_body["institution_audit_block_index"] == 1
+    assert stu_body["audit_scope"] == "INSTITUTION"
     assert "password" not in stu_body and "password_hash" not in stu_body
 
     # Newly created STUDENT logs in cleanly even without student_profiles
@@ -488,7 +491,10 @@ async def test_create_users_decoupled_from_stage5_roles_and_audit_honesty(async_
     assert adm_body["academic_profile_mode"] == "NOT_APPLICABLE"
     assert adm_body["audit_recorded"] is False
     assert adm_body["audit_block_index"] is None
-    assert "Stage 7" in (adm_body["audit_note"] or "")
+    assert adm_body["institution_audit_recorded"] is True
+    assert adm_body["institution_audit_block_index"] == 2
+    assert adm_body["audit_scope"] == "INSTITUTION"
+    assert "institution_audit_ledger" in (adm_body["audit_note"] or "")
     assert "password" not in adm_body and "password_hash" not in adm_body
 
     adm_login = await _login(async_client, dev["inst_id"], adm_email, adm_pw)
@@ -674,7 +680,9 @@ async def test_patch_omitted_vs_explicit_null_profile_guards_and_rls_detail(asyn
     )
     assert omit_patch.status_code == 200
     assert omit_patch.json()["department_id"] == str(dev["dept_cse"])
-    assert omit_patch.json()["audit_recorded"] is True
+    assert omit_patch.json()["audit_recorded"] is False
+    assert omit_patch.json()["institution_audit_recorded"] is True
+    assert omit_patch.json()["audit_scope"] == "INSTITUTION"
 
     # 3. Explicit `department_id: null` in PATCH is distinguished and rejected for FACULTY!
     null_patch = await async_client.patch(
@@ -693,6 +701,8 @@ async def test_patch_omitted_vs_explicit_null_profile_guards_and_rls_detail(asyn
     )
     assert noop_patch.status_code == 200
     assert noop_patch.json()["audit_recorded"] is False
+    assert noop_patch.json()["institution_audit_recorded"] is False
+    assert noop_patch.json()["audit_scope"] == "NONE"
 
     # 4. Profile-transfer restrictions: profiled Student/Faculty cannot change department via PATCH or PUT /roles
     stu_move = await async_client.patch(
@@ -751,7 +761,9 @@ async def test_password_reset_deactivation_and_role_removal_token_behavior(async
     )
     assert rst_res.status_code == 200
     assert "password" not in rst_res.json() and "password_hash" not in rst_res.json()
-    assert rst_res.json()["audit_recorded"] is True
+    assert rst_res.json()["audit_recorded"] is False
+    assert rst_res.json()["institution_audit_recorded"] is True
+    assert rst_res.json()["audit_scope"] == "INSTITUTION"
 
     assert (await _login(async_client, dev["inst_id"], dev["facu_email"], pwd)).status_code == 401
     facu_new_login = await _login(async_client, dev["inst_id"], dev["facu_email"], new_pw)

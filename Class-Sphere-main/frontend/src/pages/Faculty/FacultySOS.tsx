@@ -21,7 +21,8 @@ export const FacultySOS: React.FC = () => {
   const incidents = [...(data?.alerts ?? []), ...(data?.incidents ?? [])].filter(
     (item, index, all) => all.findIndex((other) => other.id === item.id) === index
   );
-  const current = selected ?? incidents.find((item) => item.status !== 'RESOLVED') ?? incidents[0] ?? null;
+  const isClosedStatus = (status: string) => status === 'RESOLVED' || status === 'CAMPUS_RESOLVED';
+  const current = selected ?? incidents.find((item) => !isClosedStatus(item.status)) ?? incidents[0] ?? null;
 
   const historyQuery = useApiQuery(
     () => incidentApi.getHistory(current!.id, current!.source),
@@ -115,7 +116,7 @@ export const FacultySOS: React.FC = () => {
             <div className="flex items-center justify-between pb-4 border-b border-glass-border gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 flex items-center justify-center">
-                  <Siren className={`w-5 h-5 ${current.status === 'RESOLVED' ? '' : 'animate-pulse'}`} />
+                  <Siren className={`w-5 h-5 ${isClosedStatus(current.status) ? '' : 'animate-pulse'}`} />
                 </div>
                 <div>
                   <span className="text-[11px] font-mono uppercase text-rose-700 block font-semibold">
@@ -125,7 +126,7 @@ export const FacultySOS: React.FC = () => {
                 </div>
               </div>
               <StatusPill
-                variant={current.status === 'RESOLVED' ? 'present' : current.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
+                variant={isClosedStatus(current.status) ? 'present' : current.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
                 label={current.status}
               />
             </div>
@@ -178,22 +179,24 @@ export const FacultySOS: React.FC = () => {
             <div className="p-4 rounded-xl bg-surface-raised border border-glass-border space-y-3">
               <span className="text-[10px] font-mono uppercase text-text-muted block">Faculty response</span>
               <div className="flex flex-wrap items-center gap-2">
-                {current.status === 'REPORTED' && (
+                {(current.status === 'REPORTED' || current.status === 'ACTIVE') && (
                   <Button variant="secondary" size="sm" onClick={() => act('acknowledge')} disabled={!!pending}>
                     {pending === 'acknowledge' ? 'Acknowledging…' : 'Acknowledge on site'}
                   </Button>
                 )}
-                {current.status !== 'RESOLVED' && (
+                {!isClosedStatus(current.status) && (
                   <>
                     <Button variant="primary" size="sm" onClick={() => act('resolve')} disabled={!!pending} leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}>
                       {pending === 'resolve' ? 'Resolving…' : 'Student recovered'}
                     </Button>
-                    <Button variant="danger" size="sm" onClick={() => act('escalate')} disabled={!!pending} leftIcon={<Building className="w-3.5 h-3.5" />}>
-                      {pending === 'escalate' ? 'Escalating…' : 'Escalate to HOD'}
-                    </Button>
+                    {(current.status === 'REPORTED' || current.status === 'ACKNOWLEDGED') && (
+                      <Button variant="danger" size="sm" onClick={() => act('escalate')} disabled={!!pending} leftIcon={<Building className="w-3.5 h-3.5" />}>
+                        {pending === 'escalate' ? 'Escalating…' : 'Escalate to HOD'}
+                      </Button>
+                    )}
                   </>
                 )}
-                {current.status === 'RESOLVED' && (
+                {isClosedStatus(current.status) && (
                   <span className="text-xs font-mono text-emerald-700 flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Closed
                   </span>

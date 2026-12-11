@@ -15,6 +15,7 @@ from app.schemas.admin import (
     AdminDepartmentListResponse,
     AdminDepartmentMutationResponse,
     AdminDepartmentUpdateRequest,
+    AdminInstitutionMutationResponse,
     AdminInstitutionResponse,
     AdminInstitutionUpdateRequest,
     AdminRoleLiteral,
@@ -51,7 +52,22 @@ from app.schemas.admin_academics import (
     AdminUnprovisionedUsersResponse,
     UnprovisionedRoleFilterLiteral,
 )
-from app.services import admin_academics_service, admin_service
+from app.schemas.admin_audit import (
+    AdminAttendanceOverridesResponse,
+    AdminAuditEventsResponse,
+    AdminAuditLedgersResponse,
+    AdminAuditVerifyRequest,
+    AdminAuditVerifyResponse,
+    AuditScopeFilterLiteral,
+    PaginationDirectionLiteral,
+)
+from app.schemas.admin_dashboard import AdminDashboardResponse
+from app.services import (
+    admin_academics_service,
+    admin_audit_service,
+    admin_dashboard_service,
+    admin_service,
+)
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -84,7 +100,7 @@ async def get_institution_profile(
 
 @router.patch(
     "/institution",
-    response_model=AdminInstitutionResponse,
+    response_model=AdminInstitutionMutationResponse,
     status_code=status.HTTP_200_OK,
     summary="Update authenticated ADMIN institution profile",
 )
@@ -92,7 +108,7 @@ async def update_institution_profile(
     payload: AdminInstitutionUpdateRequest,
     current_user: AuthenticatedUser = Depends(require_admin),
     db: AsyncSession = Depends(get_authenticated_db_session),
-) -> AdminInstitutionResponse:
+) -> AdminInstitutionMutationResponse:
     """Update the authenticated ADMIN's institution profile and commit eagerly."""
     return await _commit_after(
         db,
@@ -101,6 +117,25 @@ async def update_institution_profile(
             current_user=current_user,
             payload=payload,
         ),
+    )
+
+
+@router.get(
+    "/dashboard",
+    response_model=AdminDashboardResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get institution or verified department Admin Dashboard summary",
+)
+async def get_admin_dashboard(
+    department_id: Optional[UUID] = Query(default=None),
+    current_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_authenticated_db_session),
+) -> AdminDashboardResponse:
+    """Return aggregated Admin KPIs, attendance capture/rate trends, alerts, and bounded audit feed."""
+    return await admin_dashboard_service.get_admin_dashboard(
+        session=db,
+        current_user=current_user,
+        department_id=department_id,
     )
 
 
@@ -656,4 +691,111 @@ async def update_student_profile(
         admin_academics_service.update_student_profile(
             session=db, current_user=current_user, profile_id=profile_id, payload=payload
         ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 7 — Governance & Audit
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/audit/events",
+    response_model=AdminAuditEventsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List unified institution and verified department audit events",
+)
+async def list_audit_events(
+    scope: AuditScopeFilterLiteral = Query(default="ALL"),
+    department_id: Optional[UUID] = Query(default=None),
+    event_type: Optional[str] = Query(default=None, max_length=64),
+    actor_search: Optional[str] = Query(default=None, max_length=120),
+    date_from: Optional[str] = Query(default=None, max_length=40),
+    date_to: Optional[str] = Query(default=None, max_length=40),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    cursor: Optional[str] = Query(default=None, max_length=512),
+    direction: PaginationDirectionLiteral = Query(default="next"),
+    current_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_authenticated_db_session),
+) -> AdminAuditEventsResponse:
+    return await admin_audit_service.list_audit_events(
+        session=db,
+        current_user=current_user,
+        scope=scope,
+        department_id=department_id,
+        event_type=event_type,
+        actor_search=actor_search,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+        cursor=cursor,
+        direction=direction,
+    )
+
+
+@router.get(
+    "/audit/ledgers",
+    response_model=AdminAuditLedgersResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inspect institution and department ledger inventory and append-only DB posture",
+)
+async def get_audit_ledgers_inventory(
+    current_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_authenticated_db_session),
+) -> AdminAuditLedgersResponse:
+    return await admin_audit_service.get_audit_ledgers_inventory(
+        session=db,
+        current_user=current_user,
+    )
+
+
+@router.post(
+    "/audit/verify",
+    response_model=AdminAuditVerifyResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Run full-chain cryptographic & metadata verification on audit ledgers",
+)
+async def verify_audit_ledgers(
+    payload: AdminAuditVerifyRequest,
+    current_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_authenticated_db_session),
+) -> AdminAuditVerifyResponse:
+    return await admin_audit_service.verify_audit_ledgers(
+        session=db,
+        current_user=current_user,
+        payload=payload,
+    )
+
+
+@router.get(
+    "/audit/attendance-overrides",
+    response_model=AdminAttendanceOverridesResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List department-scoped attendance verification override audits",
+)
+async def list_attendance_overrides(
+    department_id: Optional[UUID] = Query(default=None),
+    actor_search: Optional[str] = Query(default=None, max_length=120),
+    date_from: Optional[str] = Query(default=None, max_length=40),
+    date_to: Optional[str] = Query(default=None, max_length=40),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    cursor: Optional[str] = Query(default=None, max_length=512),
+    direction: PaginationDirectionLiteral = Query(default="next"),
+    current_user: AuthenticatedUser = Depends(require_admin),
+    db: AsyncSession = Depends(get_authenticated_db_session),
+) -> AdminAttendanceOverridesResponse:
+    return await admin_audit_service.list_attendance_overrides(
+        session=db,
+        current_user=current_user,
+        department_id=department_id,
+        actor_search=actor_search,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+        cursor=cursor,
+        direction=direction,
     )

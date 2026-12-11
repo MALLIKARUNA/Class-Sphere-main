@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   Eye,
@@ -88,6 +90,12 @@ function formatMutationBanner(
   res: AdminUserMutationResponse,
   actionLabel: string
 ): { type: 'success' | 'info'; text: string } {
+  if (res.institution_audit_recorded && res.institution_audit_block_index) {
+    return {
+      type: 'success',
+      text: `${actionLabel} for ${res.email} (institution audit block #${res.institution_audit_block_index}).`,
+    };
+  }
   if (res.audit_recorded && res.audit_block_index) {
     return {
       type: 'success',
@@ -1611,14 +1619,29 @@ export const AdminUsers: React.FC = () => {
                   )}
 
                   {detailData.profile_provisioning_status === 'NOT_PROVISIONED_STAGE5' && (
-                    <div className="p-4 rounded-xl bg-surface-raised border border-glass-border text-xs text-text-secondary space-y-1">
+                    <div className="p-4 rounded-xl bg-surface-raised border border-glass-border text-xs text-text-secondary space-y-2">
                       <div className="flex items-center gap-1.5 font-semibold text-text-primary">
                         <UserCheck className="w-4 h-4 text-teal" />
                         <span>Identity Ready · No Linked Academic Profile Yet</span>
                       </div>
                       <p>
-                        This user account can sign in and access their role portal immediately, while batch/section/employee profile provisioning remains separated in Stage 5 Academic Management.
+                        This account can sign in immediately. Provision a linked Student or Faculty academic profile in Stage 5 Academic Management to enable cohort and timetable workflows.
                       </p>
+                      {detailData.department_id && (
+                        <Link
+                          to={`/admin/academics?tab=${
+                            detailData.roles.includes('STUDENT') ? 'students' : 'faculty'
+                          }&departmentId=${detailData.department_id}&userId=${detailData.id}`}
+                          className="inline-flex items-center gap-1.5 font-semibold text-teal hover:underline"
+                        >
+                          <span>
+                            {detailData.roles.includes('STUDENT')
+                              ? 'Provision Student Profile'
+                              : 'Provision Faculty Profile'}
+                          </span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </Link>
+                      )}
                     </div>
                   )}
 

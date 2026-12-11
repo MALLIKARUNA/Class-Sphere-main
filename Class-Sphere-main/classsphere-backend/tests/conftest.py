@@ -77,6 +77,10 @@ def purge_institution_records(cur, inst_code: str):
         WHERE recipient_user_id IN (SELECT id FROM users WHERE institution_id = %s);
     """, (inst_id,))
     cur.execute("""
+        DELETE FROM institution_audit_ledger
+        WHERE institution_id = %s;
+    """, (inst_id,))
+    cur.execute("""
         DELETE FROM user_roles
         WHERE user_id IN (SELECT id FROM users WHERE institution_id = %s);
     """, (inst_id,))

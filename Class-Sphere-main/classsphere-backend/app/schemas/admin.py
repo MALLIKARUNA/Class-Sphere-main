@@ -16,6 +16,8 @@ _DEPT_CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9_-]{1,31}$")
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 AdminRoleLiteral = Literal["ADMIN", "HOD", "FACULTY", "STUDENT"]
 _ROLE_ORDER: Dict[str, int] = {"ADMIN": 0, "HOD": 1, "FACULTY": 2, "STUDENT": 3}
+AuditScopeLiteral = Literal["DEPARTMENT", "INSTITUTION", "NONE"]
+ModernLedgerStatusLiteral = Literal["EMPTY", "LEGACY_ONLY", "VERIFIED", "ANOMALY_DETECTED"]
 
 
 class AdminInstitutionResponse(BaseModel):
@@ -31,6 +33,15 @@ class AdminInstitutionResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: Optional[datetime] = None
+
+
+class AdminInstitutionMutationResponse(AdminInstitutionResponse):
+    """Institution profile update response with institution ledger status."""
+
+    institution_audit_block_index: Optional[int] = None
+    institution_audit_ledger_hash: Optional[str] = None
+    institution_audit_recorded: bool = False
+    audit_scope: AuditScopeLiteral = "NONE"
 
 
 class AdminInstitutionUpdateRequest(BaseModel):
@@ -140,6 +151,9 @@ class AdminDepartmentDetailResponse(AdminDepartmentSummary):
     student_profiles_count: int = 0
     audit_blocks_count: int = 0
     audit_chain_valid: bool = True
+    audit_modern_status: ModernLedgerStatusLiteral = "EMPTY"
+    audit_legacy_seed_blocks: int = 0
+    audit_modern_blocks: int = 0
     recent_audits: List[AdminDepartmentAuditSummary] = Field(default_factory=list)
 
 
@@ -289,12 +303,16 @@ class AdminUserDetailResponse(AdminUserSummary):
 
 
 class AdminUserMutationResponse(AdminUserSummary):
-    """Mutation response returning safe identity fields and honest audit status."""
+    """Mutation response returning safe identity fields and Mode B audit status."""
 
     audit_block_index: Optional[int] = None
     audit_ledger_hash: Optional[str] = None
     audit_recorded: bool = False
     audit_note: Optional[str] = None
+    institution_audit_block_index: Optional[int] = None
+    institution_audit_ledger_hash: Optional[str] = None
+    institution_audit_recorded: bool = False
+    audit_scope: AuditScopeLiteral = "NONE"
 
 
 class AdminUserCreateRequest(BaseModel):

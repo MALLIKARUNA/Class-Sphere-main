@@ -1,11 +1,19 @@
 import axios from 'axios';
 import {
+  AdminAttendanceOverridesResponse,
+  AdminAuditEventsResponse,
+  AdminAuditLedgersResponse,
+  AdminAuditVerifyRequest,
+  AdminAuditVerifyResponse,
   AdminDepartmentCreatePayload,
   AdminDepartmentDetailResponse,
   AdminDepartmentListResponse,
   AdminDepartmentMutationResponse,
   AdminDepartmentUpdatePayload,
+  AdminDashboardResponse,
   AdminInstitutionProfile,
+  AuditScopeFilter,
+  PaginationDirection,
   AdminUserCreatePayload,
   AdminUserDetailResponse,
   AdminUserListResponse,
@@ -13,6 +21,28 @@ import {
   AdminUserPasswordResetPayload,
   AdminUserRolesUpdatePayload,
   AdminUserUpdatePayload,
+  AdminAcademicBatchCreatePayload,
+  AdminAcademicBatchListResponse,
+  AdminAcademicBatchMutationResponse,
+  AdminAcademicBatchUpdatePayload,
+  AdminSectionCreatePayload,
+  AdminSectionListResponse,
+  AdminSectionMutationResponse,
+  AdminSectionUpdatePayload,
+  AdminSubjectCreatePayload,
+  AdminSubjectListResponse,
+  AdminSubjectMutationResponse,
+  AdminSubjectUpdatePayload,
+  AdminUnprovisionedUsersResponse,
+  AdminFacultyProfileCreatePayload,
+  AdminFacultyProfileListResponse,
+  AdminFacultyProfileMutationResponse,
+  AdminFacultyProfileUpdatePayload,
+  AdminStudentProfileCreatePayload,
+  AdminStudentProfileListResponse,
+  AdminStudentProfileMutationResponse,
+  AdminStudentProfileUpdatePayload,
+  AcademicStatus,
   AuthResponse,
   ClassroomFaceDetectionResponse,
   ClassroomFaceIdentificationResponse,
@@ -965,6 +995,18 @@ export const faceRegistrationApi = {
 /* ------------------------------------------------------------------------- */
 
 export const adminApi = {
+  getDashboard: async (params?: {
+    department_id?: string;
+  }): Promise<AdminDashboardResponse> => {
+    const cleaned: Record<string, string> = {};
+    if (params?.department_id) {
+      cleaned.department_id = params.department_id;
+    }
+    const res = await api.get<AdminDashboardResponse>('/admin/dashboard', {
+      params: cleaned,
+    });
+    return res.data;
+  },
   getInstitution: async (): Promise<AdminInstitutionProfile> => {
     const res = await api.get<AdminInstitutionProfile>('/admin/institution');
     return res.data;
@@ -1061,6 +1103,247 @@ export const adminApi = {
     const res = await api.post<AdminUserMutationResponse>(
       `/admin/users/${userId}/reset-password`,
       payload
+    );
+    return res.data;
+  },
+  listBatches: async (params?: {
+    department_id?: string;
+    is_active?: boolean;
+    search?: string;
+  }): Promise<AdminAcademicBatchListResponse> => {
+    const cleaned: Record<string, string | boolean> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (typeof params?.is_active === 'boolean') cleaned.is_active = params.is_active;
+    if (params?.search?.trim()) cleaned.search = params.search.trim();
+    const res = await api.get<AdminAcademicBatchListResponse>('/admin/academics/batches', {
+      params: cleaned,
+    });
+    return res.data;
+  },
+  createBatch: async (
+    payload: AdminAcademicBatchCreatePayload
+  ): Promise<AdminAcademicBatchMutationResponse> => {
+    const res = await api.post<AdminAcademicBatchMutationResponse>(
+      '/admin/academics/batches',
+      payload
+    );
+    return res.data;
+  },
+  updateBatch: async (
+    batchId: string,
+    payload: AdminAcademicBatchUpdatePayload
+  ): Promise<AdminAcademicBatchMutationResponse> => {
+    const res = await api.patch<AdminAcademicBatchMutationResponse>(
+      `/admin/academics/batches/${batchId}`,
+      payload
+    );
+    return res.data;
+  },
+  listSections: async (params?: {
+    department_id?: string;
+    batch_id?: string;
+    is_active?: boolean;
+    search?: string;
+  }): Promise<AdminSectionListResponse> => {
+    const cleaned: Record<string, string | boolean> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (params?.batch_id) cleaned.batch_id = params.batch_id;
+    if (typeof params?.is_active === 'boolean') cleaned.is_active = params.is_active;
+    if (params?.search?.trim()) cleaned.search = params.search.trim();
+    const res = await api.get<AdminSectionListResponse>('/admin/academics/sections', {
+      params: cleaned,
+    });
+    return res.data;
+  },
+  createSection: async (
+    payload: AdminSectionCreatePayload
+  ): Promise<AdminSectionMutationResponse> => {
+    const res = await api.post<AdminSectionMutationResponse>(
+      '/admin/academics/sections',
+      payload
+    );
+    return res.data;
+  },
+  updateSection: async (
+    sectionId: string,
+    payload: AdminSectionUpdatePayload
+  ): Promise<AdminSectionMutationResponse> => {
+    const res = await api.patch<AdminSectionMutationResponse>(
+      `/admin/academics/sections/${sectionId}`,
+      payload
+    );
+    return res.data;
+  },
+  listSubjects: async (params?: {
+    department_id?: string;
+    is_active?: boolean;
+    search?: string;
+  }): Promise<AdminSubjectListResponse> => {
+    const cleaned: Record<string, string | boolean> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (typeof params?.is_active === 'boolean') cleaned.is_active = params.is_active;
+    if (params?.search?.trim()) cleaned.search = params.search.trim();
+    const res = await api.get<AdminSubjectListResponse>('/admin/academics/subjects', {
+      params: cleaned,
+    });
+    return res.data;
+  },
+  createSubject: async (
+    payload: AdminSubjectCreatePayload
+  ): Promise<AdminSubjectMutationResponse> => {
+    const res = await api.post<AdminSubjectMutationResponse>(
+      '/admin/academics/subjects',
+      payload
+    );
+    return res.data;
+  },
+  updateSubject: async (
+    subjectId: string,
+    payload: AdminSubjectUpdatePayload
+  ): Promise<AdminSubjectMutationResponse> => {
+    const res = await api.patch<AdminSubjectMutationResponse>(
+      `/admin/academics/subjects/${subjectId}`,
+      payload
+    );
+    return res.data;
+  },
+  listUnprovisionedUsers: async (params?: {
+    department_id?: string;
+    role?: 'STUDENT' | 'FACULTY' | 'ALL';
+  }): Promise<AdminUnprovisionedUsersResponse> => {
+    const cleaned: Record<string, string> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (params?.role) cleaned.role = params.role;
+    const res = await api.get<AdminUnprovisionedUsersResponse>(
+      '/admin/academics/unprovisioned-users',
+      { params: cleaned }
+    );
+    return res.data;
+  },
+  listFacultyProfiles: async (params?: {
+    department_id?: string;
+    is_active?: boolean;
+    search?: string;
+  }): Promise<AdminFacultyProfileListResponse> => {
+    const cleaned: Record<string, string | boolean> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (typeof params?.is_active === 'boolean') cleaned.is_active = params.is_active;
+    if (params?.search?.trim()) cleaned.search = params.search.trim();
+    const res = await api.get<AdminFacultyProfileListResponse>('/admin/academics/faculty', {
+      params: cleaned,
+    });
+    return res.data;
+  },
+  createFacultyProfile: async (
+    payload: AdminFacultyProfileCreatePayload
+  ): Promise<AdminFacultyProfileMutationResponse> => {
+    const res = await api.post<AdminFacultyProfileMutationResponse>(
+      '/admin/academics/faculty',
+      payload
+    );
+    return res.data;
+  },
+  updateFacultyProfile: async (
+    profileId: string,
+    payload: AdminFacultyProfileUpdatePayload
+  ): Promise<AdminFacultyProfileMutationResponse> => {
+    const res = await api.patch<AdminFacultyProfileMutationResponse>(
+      `/admin/academics/faculty/${profileId}`,
+      payload
+    );
+    return res.data;
+  },
+  listStudentProfiles: async (params?: {
+    department_id?: string;
+    section_id?: string;
+    academic_status?: AcademicStatus;
+    search?: string;
+  }): Promise<AdminStudentProfileListResponse> => {
+    const cleaned: Record<string, string> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (params?.section_id) cleaned.section_id = params.section_id;
+    if (params?.academic_status) cleaned.academic_status = params.academic_status;
+    if (params?.search?.trim()) cleaned.search = params.search.trim();
+    const res = await api.get<AdminStudentProfileListResponse>('/admin/academics/students', {
+      params: cleaned,
+    });
+    return res.data;
+  },
+  createStudentProfile: async (
+    payload: AdminStudentProfileCreatePayload
+  ): Promise<AdminStudentProfileMutationResponse> => {
+    const res = await api.post<AdminStudentProfileMutationResponse>(
+      '/admin/academics/students',
+      payload
+    );
+    return res.data;
+  },
+  updateStudentProfile: async (
+    profileId: string,
+    payload: AdminStudentProfileUpdatePayload
+  ): Promise<AdminStudentProfileMutationResponse> => {
+    const res = await api.patch<AdminStudentProfileMutationResponse>(
+      `/admin/academics/students/${profileId}`,
+      payload
+    );
+    return res.data;
+  },
+  listAuditEvents: async (params?: {
+    scope?: AuditScopeFilter;
+    department_id?: string;
+    event_type?: string;
+    actor_search?: string;
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+    offset?: number;
+    cursor?: string;
+    direction?: PaginationDirection;
+  }): Promise<AdminAuditEventsResponse> => {
+    const cleaned: Record<string, string | number> = {};
+    if (params?.scope) cleaned.scope = params.scope;
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (params?.event_type?.trim()) cleaned.event_type = params.event_type.trim();
+    if (params?.actor_search?.trim()) cleaned.actor_search = params.actor_search.trim();
+    if (params?.date_from?.trim()) cleaned.date_from = params.date_from.trim();
+    if (params?.date_to?.trim()) cleaned.date_to = params.date_to.trim();
+    if (typeof params?.limit === 'number') cleaned.limit = params.limit;
+    if (typeof params?.offset === 'number' && params.offset > 0) cleaned.offset = params.offset;
+    if (params?.cursor) cleaned.cursor = params.cursor;
+    if (params?.direction) cleaned.direction = params.direction;
+    const res = await api.get<AdminAuditEventsResponse>('/admin/audit/events', { params: cleaned });
+    return res.data;
+  },
+  getAuditLedgers: async (): Promise<AdminAuditLedgersResponse> => {
+    const res = await api.get<AdminAuditLedgersResponse>('/admin/audit/ledgers');
+    return res.data;
+  },
+  verifyAuditLedgers: async (
+    payload: AdminAuditVerifyRequest
+  ): Promise<AdminAuditVerifyResponse> => {
+    const res = await api.post<AdminAuditVerifyResponse>('/admin/audit/verify', payload);
+    return res.data;
+  },
+  listAttendanceOverrides: async (params?: {
+    department_id?: string;
+    actor_search?: string;
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+    cursor?: string;
+    direction?: PaginationDirection;
+  }): Promise<AdminAttendanceOverridesResponse> => {
+    const cleaned: Record<string, string | number> = {};
+    if (params?.department_id) cleaned.department_id = params.department_id;
+    if (params?.actor_search?.trim()) cleaned.actor_search = params.actor_search.trim();
+    if (params?.date_from?.trim()) cleaned.date_from = params.date_from.trim();
+    if (params?.date_to?.trim()) cleaned.date_to = params.date_to.trim();
+    if (typeof params?.limit === 'number') cleaned.limit = params.limit;
+    if (params?.cursor) cleaned.cursor = params.cursor;
+    if (params?.direction) cleaned.direction = params.direction;
+    const res = await api.get<AdminAttendanceOverridesResponse>(
+      '/admin/audit/attendance-overrides',
+      { params: cleaned }
     );
     return res.data;
   },

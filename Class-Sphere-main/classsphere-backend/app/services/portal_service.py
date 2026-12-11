@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import AuthenticatedUser
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError
+from app.services import audit_ledger_service
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1118,6 +1119,8 @@ async def session_activity_summary(
 
 
 async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[str, Any]:
+    if not user.department_id:
+        raise NotFoundError("Department scope is not assigned to this account", code="DEPARTMENT_MISSING")
     today = date.today()
     dept = await _rows(
         session,
@@ -1461,6 +1464,12 @@ async def hod_audit_logs(session: AsyncSession, user: AuthenticatedUser) -> Dict
         """,
         {},
     )
+    analysis = audit_ledger_service.analyze_ledger_chain(
+        ledger,
+        allow_legacy_seed=True,
+        check_genesis=True,
+        verify_metadata=True,
+    )
     return {
         "ledger": [
             {
@@ -1486,7 +1495,10 @@ async def hod_audit_logs(session: AsyncSession, user: AuthenticatedUser) -> Dict
             }
             for r in audits
         ],
-        "chain_valid": True,
+        "chain_valid": analysis.is_integrity_ok,
+        "audit_status": analysis.overall_status,
+        "legacy_seed_blocks": analysis.legacy_seed_blocks,
+        "modern_verified_blocks": analysis.modern_verified_blocks,
     }
 
 
@@ -1696,7 +1708,14 @@ ALLOWED_INCIDENT_TRANSITIONS = {
         "ACKNOWLEDGED": {"REPORTED"},
         "ESCALATION_REQUESTED": {"REPORTED", "ACKNOWLEDGED"},
         "EXTERNAL_HANDOFF_PENDING": {"ESCALATION_REQUESTED"},
-        "CAMPUS_RESOLVED": {"REPORTED", "ACKNOWLEDGED", "EXTERNAL_HANDOFF_CONFIRMED"},
+        "EXTERNAL_HANDOFF_CONFIRMED": {"EXTERNAL_HANDOFF_PENDING"},
+        "CAMPUS_RESOLVED": {
+            "REPORTED",
+            "ACKNOWLEDGED",
+            "ESCALATION_REQUESTED",
+            "EXTERNAL_HANDOFF_PENDING",
+            "EXTERNAL_HANDOFF_CONFIRMED",
+        },
     },
 }
 
@@ -1708,23 +1727,44 @@ async def transition_incident(
     source: str,
     target_status: str,
     notes: str,
+    *,
+    external_agency_name: Optional[str] = None,
+    external_dispatch_ref: Optional[str] = None,
+    external_officer_name: Optional[str] = None,
+    external_handoff_at: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    source = source.upper()
+    source = source.strip().upper()
     if source not in ALLOWED_INCIDENT_TRANSITIONS:
         raise ConflictError("Unknown incident source", code="INVALID_SOURCE")
     if user.role not in {"FACULTY", "HOD", "ADMIN"}:
         raise PermissionDeniedError("Only faculty, HOD or admin accounts may action incidents")
 
+    normalized_target = (target_status or "").strip().upper()
+    source_transitions = ALLOWED_INCIDENT_TRANSITIONS[source]
+    if normalized_target not in source_transitions:
+        raise ConflictError(
+            f"Unsupported target status '{normalized_target}' for {source} incident.",
+            code="INVALID_INCIDENT_STATUS",
+        )
+    allowed_previous = source_transitions[normalized_target]
+
     if source == "ALERT":
         rows = await _rows(
-            session, "SELECT id, status, alert_code FROM alerts WHERE id = :id", {"id": incident_id}
+            session,
+            "SELECT id, status, alert_code FROM alerts WHERE id = :id FOR UPDATE",
+            {"id": incident_id},
         )
         if not rows:
             raise NotFoundError("Alert not found", code="ALERT_NOT_FOUND")
-        current = rows[0]["status"]
+        current = str(rows[0]["status"]).upper()
+        if current not in allowed_previous:
+            raise ConflictError(
+                f"Cannot transition ALERT incident from '{current}' to '{normalized_target}'.",
+                code="INVALID_INCIDENT_TRANSITION",
+            )
         await session.execute(
-            text("UPDATE alerts SET status = :status WHERE id = :id"),
-            {"status": target_status, "id": incident_id},
+            text("UPDATE alerts SET status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id"),
+            {"status": normalized_target, "id": incident_id},
         )
         await session.execute(
             text(
@@ -1737,39 +1777,96 @@ async def transition_incident(
                 "alert_id": incident_id,
                 "actor": str(user.id),
                 "old": current,
-                "new": target_status,
+                "new": normalized_target,
                 "notes": notes,
             },
         )
-        return {"id": incident_id, "source": "ALERT", "old_status": current, "status": target_status}
+        return {"id": incident_id, "source": "ALERT", "old_status": current, "status": normalized_target}
 
     rows = await _rows(
         session,
-        "SELECT id, status, incident_code FROM sos_incidents WHERE id = :id",
+        "SELECT id, status, incident_code FROM sos_incidents WHERE id = :id FOR UPDATE",
         {"id": incident_id},
     )
     if not rows:
         raise NotFoundError("SOS incident not found", code="SOS_NOT_FOUND")
-    current = rows[0]["status"]
-    await session.execute(
-        text("UPDATE sos_incidents SET status = :status WHERE id = :id"),
-        {"status": target_status, "id": incident_id},
-    )
+    current = str(rows[0]["status"]).upper()
+    if current not in allowed_previous:
+        raise ConflictError(
+            f"Cannot transition SOS incident from '{current}' to '{normalized_target}'.",
+            code="INVALID_INCIDENT_TRANSITION",
+        )
+
+    cleaned_agency = external_agency_name.strip() if external_agency_name else None
+    cleaned_ref = external_dispatch_ref.strip() if external_dispatch_ref else None
+    cleaned_officer = external_officer_name.strip() if external_officer_name else None
+    handoff_ts = external_handoff_at
+
+    if normalized_target == "EXTERNAL_HANDOFF_CONFIRMED":
+        if (
+            not cleaned_agency
+            or len(cleaned_agency) < 2
+            or not cleaned_ref
+            or len(cleaned_ref) < 2
+            or not cleaned_officer
+            or len(cleaned_officer) < 2
+        ):
+            raise ConflictError(
+                "External custody confirmation requires agency name, dispatch reference, and receiving officer name.",
+                code="CUSTODY_METADATA_REQUIRED",
+            )
+        if handoff_ts is None:
+            handoff_ts = datetime.now(timezone.utc)
+        await session.execute(
+            text(
+                """
+                UPDATE sos_incidents
+                SET status = :status,
+                    external_agency_name = :agency,
+                    external_dispatch_ref = :dispatch_ref,
+                    external_officer_name = :officer,
+                    external_handoff_at = :handoff_at,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = :id
+                """
+            ),
+            {
+                "status": normalized_target,
+                "agency": cleaned_agency,
+                "dispatch_ref": cleaned_ref,
+                "officer": cleaned_officer,
+                "handoff_at": handoff_ts,
+                "id": incident_id,
+            },
+        )
+    else:
+        await session.execute(
+            text("UPDATE sos_incidents SET status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id"),
+            {"status": normalized_target, "id": incident_id},
+        )
+
     await session.execute(
         text(
             """
-            INSERT INTO sos_escalation_history (sos_incident_id, actor_user_id, stage, action_taken)
-            VALUES (:sos_id, :actor, :stage, :action)
+            INSERT INTO sos_escalation_history (sos_incident_id, actor_user_id, stage, action_taken, external_reference)
+            VALUES (:sos_id, :actor, :stage, :action, :ext_ref)
             """
         ),
         {
             "sos_id": incident_id,
             "actor": str(user.id),
-            "stage": target_status,
-            "action": notes or f"Status changed to {target_status}",
+            "stage": normalized_target,
+            "action": notes or f"Status changed to {normalized_target}",
+            "ext_ref": cleaned_ref,
         },
     )
-    return {"id": incident_id, "source": "SOS", "old_status": current, "status": target_status}
+    return {
+        "id": incident_id,
+        "source": "SOS",
+        "old_status": current,
+        "status": normalized_target,
+        "external_dispatch_ref": cleaned_ref,
+    }
 
 
 async def get_incident_history(

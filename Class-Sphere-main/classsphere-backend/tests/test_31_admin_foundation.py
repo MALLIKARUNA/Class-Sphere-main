@@ -424,7 +424,13 @@ async def test_admin_domain_conflict_409_constraint_and_session_usability(async_
     )
     async with AsyncSessionLocal() as session:
         async with session.begin():
-            await set_tenant_context(session, dev["inst_id"], department_id=None)
+            await set_tenant_context(
+                session,
+                dev["inst_id"],
+                department_id=None,
+                user_id=dev["admin_uid"],
+                user_role="ADMIN",
+            )
 
             with pytest.raises(ConflictError) as conflict_exc:
                 await admin_service.update_institution_profile(
@@ -451,7 +457,13 @@ async def test_admin_domain_conflict_409_constraint_and_session_usability(async_
     # Non-domain 23505 unique violations must NOT be misclassified as INSTITUTION_DOMAIN_EXISTS
     async with AsyncSessionLocal() as session:
         async with session.begin():
-            await set_tenant_context(session, dev["inst_id"], department_id=None)
+            await set_tenant_context(
+                session,
+                dev["inst_id"],
+                department_id=None,
+                user_id=dev["admin_uid"],
+                user_role="ADMIN",
+            )
             orig_execute = session.execute
             async def _fake_execute(stmt, *args, **kwargs):
                 if getattr(stmt, "is_update", False):

@@ -27,6 +27,7 @@ class Department(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("institution_id", "code", name="uq_dept_institution_code"),
         UniqueConstraint("id", name="uq_departments_dept_id"),
+        UniqueConstraint("institution_id", "id", name="uq_departments_institution_id"),
     )
 
     institution_id: Mapped[uuid.UUID] = mapped_column(

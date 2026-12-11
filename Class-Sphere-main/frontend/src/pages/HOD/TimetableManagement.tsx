@@ -136,6 +136,14 @@ export const TimetableManagement: React.FC = () => {
     () => (catalog?.classrooms ?? []).filter((r) => r.is_active),
     [catalog]
   );
+  const activeSubjects = useMemo(
+    () => (catalog?.subjects ?? []).filter((s) => s.is_active !== false),
+    [catalog]
+  );
+  const activeSections = useMemo(
+    () => (catalog?.sections ?? []).filter((s) => s.is_active !== false),
+    [catalog]
+  );
 
   const filteredSlots = useMemo(() => {
     const base = workspace?.slots ?? [];
@@ -252,8 +260,8 @@ export const TimetableManagement: React.FC = () => {
     setSlotDay(presetDay ?? activeDay);
     setSlotStartTime('09:00');
     setSlotEndTime('10:00');
-    setSlotSubjectId(catalog?.subjects[0]?.id ?? '');
-    setSlotSectionId(catalog?.sections[0]?.id ?? '');
+    setSlotSubjectId(activeSubjects[0]?.id ?? '');
+    setSlotSectionId(activeSections[0]?.id ?? '');
     setSlotFacultyId(activeFaculty[0]?.id ?? '');
     setSlotRoomId(activeClassrooms[0]?.id ?? '');
     setSlotFormError(null);
@@ -1050,7 +1058,7 @@ export const TimetableManagement: React.FC = () => {
                     required
                     className="w-full h-9 bg-surface-raised text-text-primary rounded-lg border border-input-border px-2 focus-ring"
                   >
-                    {(catalog?.subjects ?? []).map((sub) => (
+                    {activeSubjects.map((sub) => (
                       <option key={sub.id} value={sub.id}>
                         {sub.code} · {sub.name}
                       </option>
@@ -1068,7 +1076,7 @@ export const TimetableManagement: React.FC = () => {
                     required
                     className="w-full h-9 bg-surface-raised text-text-primary rounded-lg border border-input-border px-2 focus-ring"
                   >
-                    {(catalog?.sections ?? []).map((sec) => (
+                    {activeSections.map((sec) => (
                       <option key={sec.id} value={sec.id}>
                         {sec.name} ({sec.batch_name})
                       </option>

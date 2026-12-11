@@ -5,6 +5,7 @@ Alerts and SOS incidents are returned through a single normalised shape so the
 client renders one incident timeline. Status transitions are appended to the
 immutable ``alert_transition_history`` / ``sos_escalation_history`` ledgers.
 """
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -22,6 +23,10 @@ class IncidentAction(BaseModel):
     source: str = Field("ALERT", description="ALERT | SOS")
     notes: Optional[str] = Field(None, max_length=1000, description="Audited action note")
     status: Optional[str] = Field(None, description="Explicit target status (defaults depend on the action)")
+    external_agency_name: Optional[str] = Field(None, max_length=128, description="Receiving external agency for custody confirmation")
+    external_dispatch_ref: Optional[str] = Field(None, max_length=64, description="CAD / dispatch reference for custody confirmation")
+    external_officer_name: Optional[str] = Field(None, max_length=128, description="Receiving external officer name")
+    external_handoff_at: Optional[datetime] = Field(None, description="ISO-8601 custody handoff timestamp (defaults to UTC now)")
 
 
 @router.get("", summary="All safety incidents (alerts + SOS)")
@@ -51,7 +56,12 @@ async def acknowledge(
     session: AsyncSession = Depends(get_authenticated_db_session),
 ) -> Dict[str, Any]:
     return await portal_service.transition_incident(
-        session, user, incident_id, payload.source, "ACKNOWLEDGED", payload.notes or "Incident acknowledged."
+        session,
+        user,
+        incident_id,
+        payload.source,
+        "ACKNOWLEDGED",
+        payload.notes or "Incident acknowledged.",
     )
 
 
@@ -64,7 +74,16 @@ async def escalate(
 ) -> Dict[str, Any]:
     target = payload.status or ("ESCALATION_REQUESTED" if payload.source.upper() == "SOS" else "ACKNOWLEDGED")
     return await portal_service.transition_incident(
-        session, user, incident_id, payload.source, target, payload.notes or "Escalated for review."
+        session,
+        user,
+        incident_id,
+        payload.source,
+        target,
+        payload.notes or "Escalated for review.",
+        external_agency_name=payload.external_agency_name,
+        external_dispatch_ref=payload.external_dispatch_ref,
+        external_officer_name=payload.external_officer_name,
+        external_handoff_at=payload.external_handoff_at,
     )
 
 
@@ -77,5 +96,14 @@ async def resolve(
 ) -> Dict[str, Any]:
     target = payload.status or ("CAMPUS_RESOLVED" if payload.source.upper() == "SOS" else "RESOLVED")
     return await portal_service.transition_incident(
-        session, user, incident_id, payload.source, target, payload.notes or "Incident resolved."
+        session,
+        user,
+        incident_id,
+        payload.source,
+        target,
+        payload.notes or "Incident resolved.",
+        external_agency_name=payload.external_agency_name,
+        external_dispatch_ref=payload.external_dispatch_ref,
+        external_officer_name=payload.external_officer_name,
+        external_handoff_at=payload.external_handoff_at,
     )

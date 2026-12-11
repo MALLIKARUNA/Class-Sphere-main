@@ -852,6 +852,8 @@ async def transition_version_status(
             session=session,
             department_id=dept_id,
             actor_user_id=user.id,
+            actor_email=user.email,
+            actor_role=user.role,
             report_metadata={
                 "event": "TIMETABLE_ARCHIVED",
                 "version_id": str(version_id),
@@ -953,6 +955,8 @@ async def publish_version(
         session=session,
         department_id=dept_id,
         actor_user_id=user.id,
+        actor_email=user.email,
+        actor_role=user.role,
         report_metadata={
             "event": "TIMETABLE_PUBLISHED",
             "version_id": str(version_id),

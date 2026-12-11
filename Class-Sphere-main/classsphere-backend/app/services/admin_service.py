@@ -30,6 +30,7 @@ from app.schemas.admin import (
     AdminDepartmentMutationResponse,
     AdminDepartmentSummary,
     AdminDepartmentUpdateRequest,
+    AdminInstitutionMutationResponse,
     AdminInstitutionResponse,
     AdminInstitutionUpdateRequest,
     AdminRoleLiteral,
@@ -51,8 +52,8 @@ _INSTITUTION_DOMAIN_CONSTRAINT = "institutions_domain_key"
 _DEPARTMENT_CODE_CONSTRAINT = "uq_dept_institution_code"
 _USER_EMAIL_CONSTRAINT = "users_email_key"
 _INSTITUTION_ADMIN_AUDIT_NOTE = (
-    "Institution-wide ADMIN events (department_id IS NULL) cannot be written to the "
-    "department-scoped administrative_audit_ledger (deferred to Stage 7 governance)."
+    "Mode B (Strict Unscoped-Actor Rule): Institution-wide ADMIN user-management events "
+    "are recorded exclusively in institution_audit_ledger; department-scoped audit_recorded remains false."
 )
 _EMPTY_DEPT_COUNTS: Dict[str, int] = {
     "users_count": 0,
@@ -180,28 +181,53 @@ async def update_institution_profile(
     session: AsyncSession,
     current_user: AuthenticatedUser,
     payload: AdminInstitutionUpdateRequest,
-) -> AdminInstitutionResponse:
-    """Update mutable institution profile fields within a savepoint-guarded statement."""
+) -> AdminInstitutionMutationResponse:
+    """Update mutable institution profile fields atomically with institution ledger audit."""
     inst_id = _ensure_admin_context(current_user)
 
     lock_res = await session.execute(
-        select(Institution.id)
+        select(Institution)
         .where(Institution.id == inst_id)
         .with_for_update()
     )
-    if lock_res.scalar_one_or_none() is None:
+    existing = lock_res.scalar_one_or_none()
+    if existing is None:
         raise NotFoundError(
             "Institution not found.",
             code="INSTITUTION_NOT_FOUND",
         )
 
-    update_values: Dict[str, Any] = {"updated_at": func.now()}
-    if payload.name is not None:
+    changed_fields: List[str] = []
+    previous_values: Dict[str, Any] = {}
+    current_values: Dict[str, Any] = {}
+    update_values: Dict[str, Any] = {}
+
+    if payload.name is not None and payload.name != existing.name:
+        changed_fields.append("name")
+        previous_values["name"] = existing.name
+        current_values["name"] = payload.name
         update_values["name"] = payload.name
-    if payload.domain is not None:
+    if payload.domain is not None and payload.domain != existing.domain:
+        changed_fields.append("domain")
+        previous_values["domain"] = existing.domain
+        current_values["domain"] = payload.domain
         update_values["domain"] = payload.domain
-    if payload.timezone is not None:
+    if payload.timezone is not None and payload.timezone != existing.timezone:
+        changed_fields.append("timezone")
+        previous_values["timezone"] = existing.timezone
+        current_values["timezone"] = payload.timezone
         update_values["timezone"] = payload.timezone
+
+    if not changed_fields:
+        return AdminInstitutionMutationResponse(
+            **AdminInstitutionResponse.model_validate(existing).model_dump(),
+            institution_audit_block_index=None,
+            institution_audit_ledger_hash=None,
+            institution_audit_recorded=False,
+            audit_scope="NONE",
+        )
+
+    update_values["updated_at"] = func.now()
 
     try:
         async with session.begin_nested():
@@ -236,7 +262,30 @@ async def update_institution_profile(
             code="INSTITUTION_NOT_FOUND",
         )
 
-    return AdminInstitutionResponse.model_validate(row)
+    inst_idx, inst_hash = await audit_ledger_service.append_institution_ledger_block(
+        session=session,
+        institution_id=inst_id,
+        actor_user_id=current_user.id,
+        actor_email=current_user.email,
+        actor_full_name=current_user.full_name,
+        actor_role="ADMIN",
+        event_type="INSTITUTION_PROFILE_UPDATED",
+        report_metadata={
+            "event": "INSTITUTION_PROFILE_UPDATED",
+            "institution_code": str(row["code"]),
+            "changed_fields": changed_fields,
+            "previous": previous_values,
+            "current": current_values,
+        },
+    )
+
+    return AdminInstitutionMutationResponse(
+        **AdminInstitutionResponse.model_validate(row).model_dump(),
+        institution_audit_block_index=inst_idx,
+        institution_audit_ledger_hash=inst_hash,
+        institution_audit_recorded=True,
+        audit_scope="INSTITUTION",
+    )
 
 
 async def _acquire_department_write_lock(session: AsyncSession, inst_id: UUID) -> None:
@@ -451,7 +500,12 @@ async def get_department_detail(
             )
         ).mappings().all()
 
-    chain_valid = audit_ledger_service.verify_ledger_chain(ledger_rows)
+    analysis = audit_ledger_service.analyze_ledger_chain(
+        ledger_rows,
+        allow_legacy_seed=True,
+        check_genesis=True,
+        verify_metadata=True,
+    )
     recent_audits = [
         AdminDepartmentAuditSummary(
             block_index=int(r["block_index"]),
@@ -478,7 +532,10 @@ async def get_department_detail(
         faculty_profiles_count=int(resource_counts["faculty_profiles_count"] or 0),
         student_profiles_count=int(resource_counts["student_profiles_count"] or 0),
         audit_blocks_count=len(ledger_rows),
-        audit_chain_valid=chain_valid,
+        audit_chain_valid=analysis.is_integrity_ok,
+        audit_modern_status=analysis.overall_status,  # type: ignore[arg-type]
+        audit_legacy_seed_blocks=analysis.legacy_seed_blocks,
+        audit_modern_blocks=analysis.modern_verified_blocks,
         recent_audits=recent_audits,
     )
 
@@ -955,28 +1012,32 @@ def _build_user_summary_dict(
     }
 
 
-async def _record_user_department_audit(
+async def _record_user_institution_audit(
     session: AsyncSession,
     inst_id: UUID,
-    actor_user_id: UUID,
-    audit_department_id: Optional[UUID],
+    actor: AuthenticatedUser,
+    event_type: str,
+    target_user_id: UUID,
+    target_department_id: Optional[UUID],
     metadata: Dict[str, Any],
-) -> Tuple[Optional[int], Optional[str], bool, Optional[str]]:
+) -> Tuple[int, str]:
     """
-    Append an audit ledger block ONLY when an authentic `department_id` applies.
-    Never fabricates department assignments or ledger rows for unscoped ADMIN events.
+    Mode B (Strict Unscoped-Actor Rule):
+    Write ALL `/admin/users*` governance events exclusively to ``institution_audit_ledger``,
+    never duplicating into ``administrative_audit_ledger``.
     """
-    if audit_department_id is None:
-        return None, None, False, _INSTITUTION_ADMIN_AUDIT_NOTE
-
-    async with verified_department_rls_scope(session, inst_id, audit_department_id):
-        idx, digest = await audit_ledger_service.append_ledger_block(
-            session=session,
-            department_id=audit_department_id,
-            actor_user_id=actor_user_id,
-            report_metadata=metadata,
-        )
-    return idx, digest, True, None
+    return await audit_ledger_service.append_institution_ledger_block(
+        session=session,
+        institution_id=inst_id,
+        actor_user_id=actor.id,
+        actor_email=actor.email,
+        actor_full_name=actor.full_name,
+        actor_role="ADMIN",
+        event_type=event_type,
+        report_metadata=metadata,
+        target_user_id=target_user_id,
+        target_department_id=target_department_id,
+    )
 
 
 async def list_users(
@@ -1209,18 +1270,20 @@ async def create_user(
             {"id": str(uuid.uuid4()), "uid": str(new_user_id), "role": role_name},
         )
 
-    audit_idx, audit_hash, audit_recorded, audit_note = await _record_user_department_audit(
+    inst_idx, inst_hash = await _record_user_institution_audit(
         session=session,
         inst_id=inst_id,
-        actor_user_id=current_user.id,
-        audit_department_id=payload.department_id,
+        actor=current_user,
+        event_type="USER_CREATED",
+        target_user_id=new_user_id,
+        target_department_id=payload.department_id,
         metadata={
             "event": "USER_CREATED",
             "target_user_id": str(new_user_id),
             "target_email": payload.email,
             "roles": list(payload.roles),
+            "department_id": str(payload.department_id) if payload.department_id else None,
             "is_active": bool(payload.is_active),
-            "actor_role": "ADMIN",
         },
     )
 
@@ -1228,10 +1291,14 @@ async def create_user(
     assert created_row is not None
     return AdminUserMutationResponse(
         **_build_user_summary_dict(created_row, payload.roles),
-        audit_block_index=audit_idx,
-        audit_ledger_hash=audit_hash,
-        audit_recorded=audit_recorded,
-        audit_note=audit_note,
+        audit_block_index=None,
+        audit_ledger_hash=None,
+        audit_recorded=False,
+        audit_note=_INSTITUTION_ADMIN_AUDIT_NOTE,
+        institution_audit_block_index=inst_idx,
+        institution_audit_ledger_hash=inst_hash,
+        institution_audit_recorded=True,
+        audit_scope="INSTITUTION",
     )
 
 
@@ -1328,7 +1395,11 @@ async def update_user(
             audit_block_index=None,
             audit_ledger_hash=None,
             audit_recorded=False,
-            audit_note=_INSTITUTION_ADMIN_AUDIT_NOTE if next_dept_id is None else None,
+            audit_note=None,
+            institution_audit_block_index=None,
+            institution_audit_ledger_hash=None,
+            institution_audit_recorded=False,
+            audit_scope="NONE",
         )
 
     if "email" in changed_fields:
@@ -1374,15 +1445,18 @@ async def update_user(
         if changed_fields == ["is_active"]
         else "USER_UPDATED"
     )
-    audit_dept = next_dept_id if next_dept_id is not None else existing["department_id"]
-    audit_idx, audit_hash, audit_recorded, audit_note = await _record_user_department_audit(
+    target_dept = next_dept_id if dept_changed else existing["department_id"]
+    inst_idx, inst_hash = await _record_user_institution_audit(
         session=session,
         inst_id=inst_id,
-        actor_user_id=current_user.id,
-        audit_department_id=audit_dept,
+        actor=current_user,
+        event_type=event_name,
+        target_user_id=user_uuid,
+        target_department_id=target_dept,
         metadata={
             "event": event_name,
             "target_user_id": str(user_uuid),
+            "target_email": next_email,
             "changed_fields": changed_fields,
             "previous_is_active": bool(existing["is_active"]),
             "current_is_active": next_is_active,
@@ -1390,7 +1464,6 @@ async def update_user(
             if existing["department_id"]
             else None,
             "current_department_id": str(next_dept_id) if next_dept_id else None,
-            "actor_role": "ADMIN",
         },
     )
 
@@ -1398,10 +1471,14 @@ async def update_user(
     assert refreshed_row is not None
     return AdminUserMutationResponse(
         **_build_user_summary_dict(refreshed_row, current_roles),
-        audit_block_index=audit_idx,
-        audit_ledger_hash=audit_hash,
-        audit_recorded=audit_recorded,
-        audit_note=audit_note,
+        audit_block_index=None,
+        audit_ledger_hash=None,
+        audit_recorded=False,
+        audit_note=_INSTITUTION_ADMIN_AUDIT_NOTE,
+        institution_audit_block_index=inst_idx,
+        institution_audit_ledger_hash=inst_hash,
+        institution_audit_recorded=True,
+        audit_scope="INSTITUTION",
     )
 
 
@@ -1470,7 +1547,11 @@ async def update_user_roles(
             audit_block_index=None,
             audit_ledger_hash=None,
             audit_recorded=False,
-            audit_note=_INSTITUTION_ADMIN_AUDIT_NOTE if next_dept_id is None else None,
+            audit_note=None,
+            institution_audit_block_index=None,
+            institution_audit_ledger_hash=None,
+            institution_audit_recorded=False,
+            audit_scope="NONE",
         )
 
     if dept_changed:
@@ -1500,23 +1581,25 @@ async def update_user_roles(
             {"id": str(uuid.uuid4()), "uid": str(user_uuid), "role": r_add},
         )
 
-    # Record into department ledger only if the user's department is authentic (no fabricated dept)
-    audit_dept = next_dept_id if next_dept_id is not None else existing["department_id"]
-    audit_idx, audit_hash, audit_recorded, audit_note = await _record_user_department_audit(
+    # Mode B: all Admin role/department transitions record exclusively in institution_audit_ledger
+    target_dept = next_dept_id if dept_changed else existing["department_id"]
+    inst_idx, inst_hash = await _record_user_institution_audit(
         session=session,
         inst_id=inst_id,
-        actor_user_id=current_user.id,
-        audit_department_id=audit_dept,
+        actor=current_user,
+        event_type="USER_ROLES_UPDATED",
+        target_user_id=user_uuid,
+        target_department_id=target_dept,
         metadata={
             "event": "USER_ROLES_UPDATED",
             "target_user_id": str(user_uuid),
+            "target_email": str(existing["email"]),
             "previous_roles": list(current_roles),
             "current_roles": list(payload.roles),
             "previous_department_id": str(existing["department_id"])
             if existing["department_id"]
             else None,
             "current_department_id": str(next_dept_id) if next_dept_id else None,
-            "actor_role": "ADMIN",
         },
     )
 
@@ -1524,10 +1607,14 @@ async def update_user_roles(
     assert refreshed_row is not None
     return AdminUserMutationResponse(
         **_build_user_summary_dict(refreshed_row, payload.roles),
-        audit_block_index=audit_idx,
-        audit_ledger_hash=audit_hash,
-        audit_recorded=audit_recorded,
-        audit_note=audit_note,
+        audit_block_index=None,
+        audit_ledger_hash=None,
+        audit_recorded=False,
+        audit_note=_INSTITUTION_ADMIN_AUDIT_NOTE,
+        institution_audit_block_index=inst_idx,
+        institution_audit_ledger_hash=inst_hash,
+        institution_audit_recorded=True,
+        audit_scope="INSTITUTION",
     )
 
 
@@ -1557,15 +1644,20 @@ async def reset_user_password(
         .values(password_hash=new_hash, updated_at=func.now())
     )
 
-    audit_idx, audit_hash, audit_recorded, audit_note = await _record_user_department_audit(
+    inst_idx, inst_hash = await _record_user_institution_audit(
         session=session,
         inst_id=inst_id,
-        actor_user_id=current_user.id,
-        audit_department_id=existing["department_id"],
+        actor=current_user,
+        event_type="USER_PASSWORD_RESET",
+        target_user_id=user_uuid,
+        target_department_id=existing["department_id"],
         metadata={
             "event": "USER_PASSWORD_RESET",
             "target_user_id": str(user_uuid),
-            "actor_role": "ADMIN",
+            "target_email": str(existing["email"]),
+            "target_department_id": str(existing["department_id"])
+            if existing["department_id"]
+            else None,
         },
     )
 
@@ -1573,8 +1665,12 @@ async def reset_user_password(
     assert refreshed_row is not None
     return AdminUserMutationResponse(
         **_build_user_summary_dict(refreshed_row, current_roles),
-        audit_block_index=audit_idx,
-        audit_ledger_hash=audit_hash,
-        audit_recorded=audit_recorded,
-        audit_note=audit_note,
+        audit_block_index=None,
+        audit_ledger_hash=None,
+        audit_recorded=False,
+        audit_note=_INSTITUTION_ADMIN_AUDIT_NOTE,
+        institution_audit_block_index=inst_idx,
+        institution_audit_ledger_hash=inst_hash,
+        institution_audit_recorded=True,
+        audit_scope="INSTITUTION",
     )

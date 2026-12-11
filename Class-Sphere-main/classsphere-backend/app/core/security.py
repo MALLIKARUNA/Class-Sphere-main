@@ -75,6 +75,7 @@ def create_refresh_token(
     institution_id: UUID,
     department_id: Optional[UUID] = None,
     expires_delta: Optional[timedelta] = None,
+    role: Optional[str] = None,
 ) -> str:
     """Creates a signed RS256 JWT refresh token (7-day default lifetime)."""
     now = datetime.now(timezone.utc)
@@ -94,6 +95,8 @@ def create_refresh_token(
         "dept_id": str(department_id) if department_id else None,
         "token_use": "refresh",
     }
+    if role is not None:
+        payload["role"] = role
     private_key = settings.get_jwt_private_key()
     return jwt.encode(payload, private_key, algorithm=settings.JWT_ALGORITHM)
 

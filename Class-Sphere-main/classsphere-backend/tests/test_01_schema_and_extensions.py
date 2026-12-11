@@ -6,7 +6,7 @@ and table-level RLS and FORCE RLS activation across all canonical & biometric ta
 import re
 import pytest
 
-CANONICAL_28_TABLES = [
+CANONICAL_29_TABLES = [
     "institutions", "departments", "users", "user_roles",
     "academic_batches", "sections", "student_profiles", "faculty_profiles",
     "classrooms", "subjects", "faculty_subject_allocations",
@@ -15,7 +15,7 @@ CANONICAL_28_TABLES = [
     "attendance_verification_audits", "attendance_disputes",
     "activity_events",
     "alerts", "alert_transition_history", "sos_incidents", "sos_escalation_history",
-    "administrative_audit_ledger", "notifications", "idempotency_records",
+    "administrative_audit_ledger", "institution_audit_ledger", "notifications", "idempotency_records",
     "student_face_registrations", "biometric_consent_audit_logs",
 ]
 
@@ -45,7 +45,7 @@ def test_extensions_installed(admin_conn):
 
 
 def test_canonical_26_tables_exist(admin_conn):
-    """Verifies all 28 canonical & biometric tables exist in the public schema."""
+    """Verifies all 29 canonical, governance & biometric tables exist in the public schema."""
     with admin_conn.cursor() as cur:
         cur.execute("""
             SELECT table_name
@@ -54,13 +54,13 @@ def test_canonical_26_tables_exist(admin_conn):
             ORDER BY table_name;
         """)
         existing_tables = [r["table_name"] for r in cur.fetchall()]
-        assert len(existing_tables) == 28, f"Expected exactly 28 tables, found {len(existing_tables)}: {existing_tables}"
-        for t in CANONICAL_28_TABLES:
+        assert len(existing_tables) == 29, f"Expected exactly 29 tables, found {len(existing_tables)}: {existing_tables}"
+        for t in CANONICAL_29_TABLES:
             assert t in existing_tables, f"Missing canonical table: {t}"
 
 
 def test_all_26_tables_have_rls_and_force_rls(admin_conn):
-    """Verifies that all 28 tables have both relrowsecurity=True and relforcerowsecurity=True."""
+    """Verifies that all 29 tables have both relrowsecurity=True and relforcerowsecurity=True."""
     with admin_conn.cursor() as cur:
         cur.execute("""
             SELECT relname, relrowsecurity, relforcerowsecurity
@@ -69,7 +69,7 @@ def test_all_26_tables_have_rls_and_force_rls(admin_conn):
             ORDER BY relname;
         """)
         rows = cur.fetchall()
-        assert len(rows) == 28
+        assert len(rows) == 29
         for r in rows:
             tbl = r["relname"]
             rls_enabled = r["relrowsecurity"]

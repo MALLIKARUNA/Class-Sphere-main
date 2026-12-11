@@ -956,11 +956,23 @@ export const AdminDepartments: React.FC = () => {
                       label={detailData.is_active ? 'Active Department' : 'Inactive'}
                     />
                     <StatusPill
-                      variant={detailData.audit_chain_valid ? 'present' : 'danger'}
+                      variant={
+                        !detailData.audit_chain_valid
+                          ? 'danger'
+                          : detailData.audit_modern_status === 'LEGACY_ONLY'
+                          ? 'info'
+                          : detailData.audit_modern_status === 'EMPTY'
+                          ? 'neutral'
+                          : 'present'
+                      }
                       label={
-                        detailData.audit_chain_valid
-                          ? `Audit Chain Valid (${detailData.audit_blocks_count} blocks)`
-                          : 'Audit Chain Broken'
+                        !detailData.audit_chain_valid
+                          ? 'Audit Chain Anomaly'
+                          : detailData.audit_modern_status === 'LEGACY_ONLY'
+                          ? `Legacy Seed Preserved (${detailData.audit_legacy_seed_blocks} blocks)`
+                          : detailData.audit_modern_status === 'EMPTY'
+                          ? 'Audit Ledger Empty'
+                          : `Audit Chain Valid (${detailData.audit_blocks_count} blocks)`
                       }
                     />
                   </div>

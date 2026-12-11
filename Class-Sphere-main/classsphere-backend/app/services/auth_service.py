@@ -317,6 +317,7 @@ class AuthService:
                     user_id=user.id,
                     institution_id=user.institution_id,
                     department_id=user.department_id,
+                    role=active_role,
                 )
 
                 return TokenResponse(
@@ -357,7 +358,24 @@ class AuthService:
                 role_stmt = select(UserRole.role).where(UserRole.user_id == user.id)
                 role_res = await session.execute(role_stmt)
                 db_roles = [r[0] for r in role_res.fetchall()]
-                active_role = db_roles[0] if db_roles else "STUDENT"
+                if not db_roles:
+                    raise AuthenticationError("User has no institutional roles assigned", code="NO_ASSIGNED_ROLE")
+
+                token_role = claims.get("role")
+                if token_role:
+                    if token_role not in db_roles:
+                        raise AuthenticationError(
+                            f"Assigned role '{token_role}' has been revoked for this account.",
+                            code="ROLE_REVOKED",
+                        )
+                    active_role = str(token_role)
+                elif len(db_roles) == 1:
+                    active_role = db_roles[0]
+                else:
+                    raise AuthenticationError(
+                        "Refresh token missing explicit role context for multi-role user.",
+                        code="ROLE_SELECTION_REQUIRED",
+                    )
 
                 user_profile = await cls.build_user_profile(
                     session=session,
@@ -376,6 +394,7 @@ class AuthService:
                     user_id=user.id,
                     institution_id=user.institution_id,
                     department_id=user.department_id,
+                    role=active_role,
                 )
 
                 return TokenResponse(

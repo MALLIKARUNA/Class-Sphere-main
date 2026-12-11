@@ -10,7 +10,8 @@ import { getDashboardRouteForRole } from './utils/roleRouting';
 import { AdminDashboard } from './pages/Admin/AdminDashboard';
 import { AdminDepartments } from './pages/Admin/AdminDepartments';
 import { AdminUsers } from './pages/Admin/AdminUsers';
-import { AdminSectionShell } from './pages/Admin/AdminSectionShell';
+import { AdminAcademics } from './pages/Admin/AdminAcademics';
+import { AdminAudit } from './pages/Admin/AdminAudit';
 
 // Student Experience Pages
 import { StudentOverview } from './pages/Student/StudentOverview';
@@ -443,17 +444,7 @@ export const App: React.FC = () => {
             path="/admin/academics"
             element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
-                <AdminSectionShell
-                  title="Academics"
-                  eyebrow="Institution Administration · Academic Catalog"
-                  description="Configure batches, sections, classrooms, and subjects across departments."
-                  plannedStage="Stage 5"
-                  plannedScope={[
-                    'Create and maintain academic batches and student sections',
-                    'Configure classroom infrastructure, capacities, and camera availability',
-                    'Administer department subject catalogs cleanly under RLS scope',
-                  ]}
-                />
+                <AdminAcademics />
               </ProtectedRoute>
             }
           />
@@ -461,17 +452,7 @@ export const App: React.FC = () => {
             path="/admin/audit"
             element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
-                <AdminSectionShell
-                  title="Governance & Audit"
-                  eyebrow="Institution Administration · Audit"
-                  description="Institution-wide compliance inspection and cryptographic audit ledger oversight."
-                  plannedStage="Stage 7"
-                  plannedScope={[
-                    'Verify SHA-256 hash-chained administrative audit ledgers per department',
-                    'Audit attendance override records and cross-department governance events',
-                    'Inspect security and tenant compliance indicators',
-                  ]}
-                />
+                <AdminAudit />
               </ProtectedRoute>
             }
           />

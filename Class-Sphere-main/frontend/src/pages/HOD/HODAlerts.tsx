@@ -120,7 +120,7 @@ export const HODAlerts: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {alert.status === 'REPORTED' && (
+                  {(alert.status === 'ACTIVE' || alert.status === 'REPORTED') && (
                     <Button variant="secondary" size="sm" disabled={pending === alert.id + 'acknowledge'} onClick={() => act('acknowledge', alert.id)}>
                       Acknowledge
                     </Button>

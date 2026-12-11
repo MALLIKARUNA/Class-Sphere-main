@@ -164,7 +164,7 @@ export const FacultyAlerts: React.FC = () => {
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-end sm:items-center gap-2 shrink-0">
-                  {item.status === 'REPORTED' && (
+                  {(item.status === 'ACTIVE' || item.status === 'REPORTED') && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -174,7 +174,7 @@ export const FacultyAlerts: React.FC = () => {
                       {pendingId === item.id ? 'Acknowledging…' : 'Acknowledge'}
                     </Button>
                   )}
-                  {item.status !== 'RESOLVED' && (
+                  {item.status !== 'RESOLVED' && item.status !== 'CAMPUS_RESOLVED' && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -185,7 +185,7 @@ export const FacultyAlerts: React.FC = () => {
                       {pendingId === item.id ? 'Resolving…' : 'Resolve'}
                     </Button>
                   )}
-                  {item.status === 'RESOLVED' && (
+                  {(item.status === 'RESOLVED' || item.status === 'CAMPUS_RESOLVED') && (
                     <span className="text-xs font-mono text-emerald-700 flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Closed
                     </span>

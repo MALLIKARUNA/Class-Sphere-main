@@ -179,7 +179,8 @@ def test_automated_rls_coverage_report(admin_conn):
             assert r["force_rls"] is True
             assert r["policy_count"] >= 1, f"Table {r['table_name']} has no active RLS policy!"
         print("=====================================================================")
-        assert len(rows) == 28
+        assert len(rows) == 29
         table_names = {r["table_name"] for r in rows}
+        assert "institution_audit_ledger" in table_names
         assert "student_face_registrations" in table_names
         assert "biometric_consent_audit_logs" in table_names

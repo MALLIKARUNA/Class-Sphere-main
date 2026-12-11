@@ -19,8 +19,9 @@ export const HODSOS: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const sos = (data ?? []).filter((item) => item.source === 'SOS');
+  const isClosedStatus = (status: string) => status === 'RESOLVED' || status === 'CAMPUS_RESOLVED';
   const current: IncidentItem | null =
-    sos.find((item) => item.id === selectedId) ?? sos.find((item) => item.status !== 'RESOLVED') ?? sos[0] ?? null;
+    sos.find((item) => item.id === selectedId) ?? sos.find((item) => !isClosedStatus(item.status)) ?? sos[0] ?? null;
 
   const historyQuery = useApiQuery(() => incidentApi.getHistory(current!.id, 'SOS'), [current?.id], {
     enabled: !!current,
@@ -33,7 +34,7 @@ export const HODSOS: React.FC = () => {
     try {
       if (action === 'acknowledge') await incidentApi.acknowledge(current.id, undefined, 'SOS');
       if (action === 'escalate') await incidentApi.escalate(current.id, undefined, 'SOS');
-      if (action === 'resolve') await incidentApi.resolveHOD(current.id, 'Closed from department safety console', 'RESOLVED', 'SOS');
+      if (action === 'resolve') await incidentApi.resolveHOD(current.id, 'Closed from department safety console', 'CAMPUS_RESOLVED', 'SOS');
       refetch();
       historyQuery.refetch();
     } catch (err: any) {
@@ -116,7 +117,7 @@ export const HODSOS: React.FC = () => {
                     </div>
                   </div>
                   <StatusPill
-                    variant={current.status === 'RESOLVED' ? 'present' : current.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
+                    variant={isClosedStatus(current.status) ? 'present' : current.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
                     label={current.status}
                   />
                 </div>
@@ -150,17 +151,19 @@ export const HODSOS: React.FC = () => {
                       {pending === 'acknowledge' ? 'Acknowledging…' : 'Acknowledge'}
                     </Button>
                   )}
-                  {current.status !== 'RESOLVED' && (
+                  {!isClosedStatus(current.status) && (
                     <>
                       <Button variant="primary" size="sm" onClick={() => act('resolve')} disabled={!!pending} leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}>
                         {pending === 'resolve' ? 'Resolving…' : 'Mark resolved'}
                       </Button>
-                      <Button variant="danger" size="sm" onClick={() => act('escalate')} disabled={!!pending} leftIcon={<Building className="w-3.5 h-3.5" />}>
-                        {pending === 'escalate' ? 'Escalating…' : 'Escalate to campus security'}
-                      </Button>
+                      {(current.status === 'REPORTED' || current.status === 'ACKNOWLEDGED') && (
+                        <Button variant="danger" size="sm" onClick={() => act('escalate')} disabled={!!pending} leftIcon={<Building className="w-3.5 h-3.5" />}>
+                          {pending === 'escalate' ? 'Escalating…' : 'Escalate to campus security'}
+                        </Button>
+                      )}
                     </>
                   )}
-                  {current.status === 'RESOLVED' && (
+                  {isClosedStatus(current.status) && (
                     <span className="text-xs font-mono text-emerald-700 flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> closed
                     </span>

@@ -146,7 +146,7 @@ export const AttendanceBySubject: React.FC = () => {
         </div>
 
         {totalPendingSessions > 0 ? (
-          <span className="text-[10px] font-mono uppercase px-2.5 py-1 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-400 shrink-0 flex items-center gap-1.5">
+          <span className="text-[10px] font-mono uppercase px-2.5 py-1 rounded bg-indigo-500/10 border border-indigo-500/30 text-indigo-700 shrink-0 flex items-center gap-1.5">
             <Clock className="w-3 h-3" />
             {totalPendingSessions} Pending Review
           </span>
@@ -212,7 +212,7 @@ export const AttendanceBySubject: React.FC = () => {
                           </span>
                         )}
                         {sub.pending_sessions > 0 && (
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/25 flex items-center gap-1">
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-700 border border-indigo-500/30 flex items-center gap-1">
                             <Clock className="w-3 h-3" />
                             {sub.pending_sessions} Pending
                           </span>
@@ -316,7 +316,7 @@ export const AttendanceBySubject: React.FC = () => {
                       className={`font-mono font-bold text-xs mb-1.5 transition-colors ${
                         sub.is_low_attendance
                           ? 'text-amber-800 group-hover:text-amber-800'
-                          : 'text-teal group-hover:text-teal-300'
+                          : 'text-teal group-hover:text-teal'
                       }`}
                     >
                       {sub.attendance_percentage.toFixed(0)}%

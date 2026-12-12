@@ -89,10 +89,9 @@ async def test_student_dashboard_empty_state_and_zero_division(async_client, tes
     assert overall["percentage"] == 0.0
     assert overall["is_low_attendance"] is False
 
-    # Verify subjects returned (TST101 in TEST-DEPT)
+    # Verify section-scoped subjects when no timetable/allocation exists
     subjects = data["subject_attendance"]
-    assert len(subjects) >= 1
-    assert any(s["code"] == "TST101" for s in subjects)
+    assert subjects == []
 
     # Verify weekly activity structure
     activity = data["weekly_activity"]
@@ -437,4 +436,201 @@ async def test_student_dashboard_timezone_past_midnight_boundary(test_tenant, fr
             # Schedule must match the campus-local day (FRIDAY)
             assert len(dash.today_schedule) >= 1
             assert any(s.slot_id == slot_id for s in dash.today_schedule)
+
+
+@pytest.mark.asyncio
+async def test_student_dashboard_profile_subject_wise_parity_and_section_scoping(
+    async_client, test_tenant, migrator_conn
+):
+    """
+    Verifies strict Option A attendance parity across /dashboard, /profile, and /attendance/subject-wise:
+    - Only class_sessions.status='COMPLETED' AND attendance_sessions.is_finalized=TRUE count as conducted
+    - PRESENT & LATE count as attended; ABSENT as missed
+    - IN_PROGRESS (even finalized), unfinalized, SCHEDULED, and CANCELLED sessions do not count
+    - Subject attendance on dashboard & subject-wise is scoped strictly to the student's assigned section
+    - Profile endpoint enforces student FORCE RLS isolation and matches overall attendance percentage
+    """
+    t_inst_id = test_tenant["institution_id"]
+    t_dept_id = test_tenant["department_id"]
+    test_pwd = test_tenant["test_password"]
+    pwd_hash = get_password_hash(test_pwd)
+    suffix = uuid.uuid4().hex[:6].upper()
+
+    stu_a_id = uuid.uuid4()
+    prof_a_id = uuid.uuid4()
+    stu_a_email = f"parity.a.{suffix.lower()}@test.classsphere.edu"
+
+    stu_b_id = uuid.uuid4()
+    prof_b_id = uuid.uuid4()
+    stu_b_email = f"parity.b.{suffix.lower()}@test.classsphere.edu"
+
+    sec_a_id = uuid.uuid4()
+    sec_b_id = uuid.uuid4()
+    subj_a_id = uuid.uuid4()
+    subj_b_id = uuid.uuid4()
+    fac_u_id = uuid.uuid4()
+    fac_p_id = uuid.uuid4()
+    room_id = uuid.uuid4()
+    slot_a_id = uuid.uuid4()
+    slot_b_id = uuid.uuid4()
+
+    with migrator_conn.cursor() as cur:
+        cur.execute("SELECT id FROM academic_batches WHERE department_id = %s LIMIT 1;", (t_dept_id,))
+        batch_id = cur.fetchone()["id"]
+        cur.execute(
+            "INSERT INTO sections (id, department_id, batch_id, name) VALUES (%s, %s, %s, %s), (%s, %s, %s, %s);",
+            (sec_a_id, t_dept_id, batch_id, f"PAR-A-{suffix}", sec_b_id, t_dept_id, batch_id, f"PAR-B-{suffix}"),
+        )
+        cur.execute(
+            """
+            INSERT INTO users (id, institution_id, department_id, email, full_name, password_hash, is_active, is_demo_fixture)
+            VALUES (%s, %s, %s, %s, 'Parity Student A', %s, true, false),
+                   (%s, %s, %s, %s, 'Parity Student B', %s, true, false),
+                   (%s, %s, %s, %s, 'Parity Faculty', %s, true, false);
+            """,
+            (
+                stu_a_id, t_inst_id, t_dept_id, stu_a_email, pwd_hash,
+                stu_b_id, t_inst_id, t_dept_id, stu_b_email, pwd_hash,
+                fac_u_id, t_inst_id, t_dept_id, f"parity.fac.{suffix.lower()}@test.classsphere.edu", pwd_hash,
+            ),
+        )
+        cur.execute(
+            "INSERT INTO user_roles (user_id, role) VALUES (%s, 'STUDENT'), (%s, 'STUDENT'), (%s, 'FACULTY');",
+            (stu_a_id, stu_b_id, fac_u_id),
+        )
+        cur.execute(
+            """
+            INSERT INTO student_profiles (id, user_id, department_id, section_id, roll_number, enrollment_number)
+            VALUES (%s, %s, %s, %s, %s, %s),
+                   (%s, %s, %s, %s, %s, %s);
+            """,
+            (
+                prof_a_id, stu_a_id, t_dept_id, sec_a_id, f"PA-{suffix}", f"ENR-PA-{suffix}",
+                prof_b_id, stu_b_id, t_dept_id, sec_b_id, f"PB-{suffix}", f"ENR-PB-{suffix}",
+            ),
+        )
+        cur.execute(
+            "INSERT INTO faculty_profiles (id, user_id, department_id, employee_code, designation) VALUES (%s, %s, %s, %s, 'Lecturer');",
+            (fac_p_id, fac_u_id, t_dept_id, f"PFAC-{suffix}"),
+        )
+        cur.execute(
+            "INSERT INTO classrooms (id, department_id, room_number, building, desk_capacity) VALUES (%s, %s, %s, 'Parity Hall', 40);",
+            (room_id, t_dept_id, f"PRM-{suffix}"),
+        )
+        cur.execute(
+            """
+            INSERT INTO subjects (id, department_id, code, name, credits)
+            VALUES (%s, %s, %s, 'Parity Assigned Subject', 4),
+                   (%s, %s, %s, 'Other Section Subject', 4);
+            """,
+            (subj_a_id, t_dept_id, f"PAR-A-{suffix}", subj_b_id, t_dept_id, f"PAR-B-{suffix}"),
+        )
+        cur.execute("SELECT id FROM timetable_versions WHERE department_id = %s AND approval_status = 'PUBLISHED';", (t_dept_id,))
+        v_row = cur.fetchone()
+        ver_id = v_row["id"] if v_row else uuid.uuid4()
+        if not v_row:
+            cur.execute(
+                "INSERT INTO timetable_versions (id, department_id, version_number, academic_term, approval_status) VALUES (%s, %s, 1, '2026-TERM1', 'PUBLISHED');",
+                (ver_id, t_dept_id),
+            )
+        cur.execute(
+            """
+            INSERT INTO timetable_slots (id, department_id, timetable_version_id, faculty_id, room_id, subject_id, section_id, day_of_week, slot_minutes)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'MONDAY', int4range(540, 600)),
+                   (%s, %s, %s, %s, %s, %s, %s, 'TUESDAY', int4range(540, 600));
+            """,
+            (
+                slot_a_id, t_dept_id, ver_id, fac_p_id, room_id, subj_a_id, sec_a_id,
+                slot_b_id, t_dept_id, ver_id, fac_p_id, room_id, subj_b_id, sec_b_id,
+            ),
+        )
+
+        # Mixed sessions on PAR-A for Student A:
+        # 1) COMPLETED + finalized + PRESENT (counts: 1/1)
+        # 2) COMPLETED + finalized + LATE    (counts: 2/2)
+        # 3) COMPLETED + finalized + ABSENT  (counts: 2/3 = 66.7%)
+        # 4) IN_PROGRESS + finalized + PRESENT (pending, NOT conducted)
+        # 5) COMPLETED + unfinalized + PRESENT (pending, NOT conducted)
+        # 6) SCHEDULED (excluded)
+        # 7) CANCELLED + finalized + PRESENT (excluded)
+        specs = [
+            ("2026-11-01", "COMPLETED", True, "PRESENT"),
+            ("2026-11-02", "COMPLETED", True, "LATE"),
+            ("2026-11-03", "COMPLETED", True, "ABSENT"),
+            ("2026-11-04", "IN_PROGRESS", True, "PRESENT"),
+            ("2026-11-05", "COMPLETED", False, "PRESENT"),
+            ("2026-11-06", "SCHEDULED", None, None),
+            ("2026-11-07", "CANCELLED", True, "PRESENT"),
+        ]
+        for s_date, cs_status, is_fin, ar_status in specs:
+            cs_id = uuid.uuid4()
+            cur.execute(
+                """
+                INSERT INTO class_sessions (id, department_id, timetable_slot_id, actual_faculty_id, actual_room_id, session_date, status, is_demo_fixture)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, false);
+                """,
+                (cs_id, t_dept_id, slot_a_id, fac_p_id, room_id, s_date, cs_status),
+            )
+            if is_fin is not None:
+                att_id = uuid.uuid4()
+                cur.execute(
+                    "INSERT INTO attendance_sessions (id, department_id, class_session_id, is_finalized) VALUES (%s, %s, %s, %s);",
+                    (att_id, t_dept_id, cs_id, is_fin),
+                )
+                if ar_status is not None:
+                    cur.execute(
+                        "INSERT INTO attendance_records (id, attendance_session_id, student_id, status) VALUES (%s, %s, %s, %s);",
+                        (uuid.uuid4(), att_id, prof_a_id, ar_status),
+                    )
+
+    tok_a = await get_token_for(async_client, t_inst_id, stu_a_email, test_pwd)
+    tok_b = await get_token_for(async_client, t_inst_id, stu_b_email, test_pwd)
+    h_a = {"Authorization": f"Bearer {tok_a}"}
+    h_b = {"Authorization": f"Bearer {tok_b}"}
+
+    dash_res = await async_client.get("/api/v1/students/dashboard", headers=h_a)
+    prof_res = await async_client.get("/api/v1/students/profile", headers=h_a)
+    subj_res = await async_client.get("/api/v1/students/attendance/subject-wise", headers=h_a)
+    prof_b_res = await async_client.get("/api/v1/students/profile", headers=h_b)
+
+    assert dash_res.status_code == 200
+    assert prof_res.status_code == 200
+    assert subj_res.status_code == 200
+    assert prof_b_res.status_code == 200
+
+    dash = dash_res.json()
+    prof = prof_res.json()
+    subj_list = subj_res.json()
+    prof_b = prof_b_res.json()
+
+    # Exact parity: 2 attended (1 PRESENT + 1 LATE) out of 3 COMPLETED+finalized = 66.7%
+    overall = dash["overall_attendance"]
+    assert overall["total_sessions"] == 3
+    assert overall["attended_sessions"] == 2
+    assert overall["present_count"] == 1
+    assert overall["late_count"] == 1
+    assert overall["absent_count"] == 1
+    assert overall["percentage"] == 66.7
+    assert overall["is_low_attendance"] is True
+
+    assert prof["total_attendance_percentage"] == 66.7
+
+    # Section scoping: Student A sees ONLY PAR-A (not PAR-B) on both Dashboard and Subject-Wise
+    dash_subjects = dash["subject_attendance"]
+    assert [s["code"] for s in dash_subjects] == [f"PAR-A-{suffix}"]
+    assert dash_subjects[0]["total_sessions"] == 3
+    assert dash_subjects[0]["attended_sessions"] == 2
+    assert dash_subjects[0]["percentage"] == 66.7
+    assert dash_subjects[0]["is_low_attendance"] is True
+
+    assert [s["subject_code"] for s in subj_list] == [f"PAR-A-{suffix}"]
+    assert subj_list[0]["total_sessions"] == 3
+    assert subj_list[0]["attended_sessions"] == 2
+    assert subj_list[0]["absent_sessions"] == 1
+    assert subj_list[0]["pending_sessions"] == 2
+    assert subj_list[0]["attendance_percentage"] == 66.7
+    assert subj_list[0]["is_low_attendance"] is True
+
+    # Cross-student FORCE RLS isolation on /students/profile
+    assert prof_b["total_attendance_percentage"] == 0.0
 

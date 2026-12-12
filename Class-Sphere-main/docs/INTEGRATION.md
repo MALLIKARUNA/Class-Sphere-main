@@ -42,8 +42,9 @@ Every domain table enforces PostgreSQL `ENABLE ROW LEVEL SECURITY` and `FORCE RO
    - Optionally registers or deletes an encrypted 512-D ArcFace template with explicit consent (`GET/POST/DELETE /api/v1/students/face-registration`).
 2. **Faculty (`/faculty/*`)**:
    - Inspects today's classes, weekly timetable (`GET /api/v1/faculty/timetable`), class logs, class activity telemetry, and attendance sessions.
-   - Performs audited manual attendance overrides (`POST /api/v1/faculty/attendance/{session_id}/override`) before session finalization (`POST /api/v1/faculty/attendance/{session_id}/finalize`; post-finalization overrides return `409`).
-   - Reviews session attendance disputes, manages alerts and SOS incidents (`acknowledge`, `escalate` to HOD, `resolve`), runs Phase 2 classroom face detection (`POST /api/v1/faculty/face-detection`), and inspects Phase 3B identification readiness (`GET /api/v1/faculty/face-identification/status`).
+   - Starts or resumes an attendance session (`POST /api/v1/faculty/attendance/start`) from a published timetable slot for today or a `SCHEDULED`/`IN_PROGRESS` `class_session`, initializing active enrolled students as `UNVERIFIED` (never `ABSENT`).
+   - Performs audited manual attendance overrides (`POST /api/v1/faculty/attendance/{session_id}/override`) and applies faculty-reviewed biometric candidate confirmations (`POST /api/v1/faculty/attendance/{session_id}/apply-identifications`) before session finalization (`POST /api/v1/faculty/attendance/{session_id}/finalize`; post-finalization overrides/applies return `409`).
+   - Reviews session attendance disputes, manages alerts and SOS incidents (`acknowledge`, `escalate` to HOD, `resolve`), runs Phase 2 classroom face detection (`POST /api/v1/faculty/face-detection`), and inspects/executes Phase 3B identification (`GET /api/v1/faculty/face-identification/status`, `POST /api/v1/faculty/attendance/{session_id}/identify` when `BIOMETRIC_IDENTIFICATION_ENABLED=true`).
 3. **HOD (`/hod/*`)**:
    - Reviews department KPIs, faculty/student/class cohorts, and activity telemetry.
    - Manages draft timetable versions, slots, validation, and publication (`POST /api/v1/hod/timetable/versions/{version_id}/publish`).
@@ -88,11 +89,12 @@ Every domain table enforces PostgreSQL `ENABLE ROW LEVEL SECURITY` and `FORCE RO
 - `GET /api/v1/faculty/dashboard`, `GET /api/v1/faculty/daily-overview`, `GET /api/v1/faculty/alerts`
 - `GET /api/v1/faculty/class-log/{session_id}`, `GET /api/v1/faculty/class-dashboard/{session_id}`
 - `GET /api/v1/faculty/attendance/{session_id}`
+- `POST /api/v1/faculty/attendance/start` (opens `IN_PROGRESS` session + initializes `UNVERIFIED` roster)
 - `POST /api/v1/faculty/attendance/{session_id}/override`, `POST /api/v1/faculty/attendance/{session_id}/finalize`
 - `GET /api/v1/faculty/activity/{session_id}`
 - `GET /api/v1/faculty/attendance/disputes`, `GET /api/v1/faculty/attendance/disputes/{dispute_id}`, `POST /api/v1/faculty/attendance/disputes/{dispute_id}/review`
 - `POST /api/v1/faculty/face-detection` (Phase 2 YOLOv8n face localization)
-- `GET /api/v1/faculty/face-identification/status`, `POST /api/v1/faculty/attendance/{session_id}/identify` (Phase 3B; default-disabled `BIOMETRIC_IDENTIFICATION_ENABLED=false`)
+- `GET /api/v1/faculty/face-identification/status`, `POST /api/v1/faculty/attendance/{session_id}/identify`, `POST /api/v1/faculty/attendance/{session_id}/apply-identifications` (Phase 3B; default-disabled `BIOMETRIC_IDENTIFICATION_ENABLED=false`, `BIOMETRIC_THRESHOLDS_CALIBRATED=false`)
 
 ### HOD Endpoints (`/api/v1/hod/*`)
 - `GET /api/v1/hod/dashboard`, `GET /api/v1/hod/review`
@@ -128,7 +130,7 @@ Every domain table enforces PostgreSQL `ENABLE ROW LEVEL SECURITY` and `FORCE RO
 
 - **Strict Unscoped-Actor Rule (`Mode B`)**: Unscoped Admin mutations (`/admin/institution`, `/admin/users*`, `/admin/users/*/roles`, `/admin/users/*/reset-password`) write exclusively to `institution_audit_ledger` (`audit_recorded=false`, `institution_audit_recorded=true`, `audit_scope="INSTITUTION"`). Department lifecycle, academic catalog/profile provisioning, and HOD/Faculty attendance operations write atomically to `administrative_audit_ledger` with zero cross-ledger duplication.
 - **Legacy Compatibility**: `LEGACY_SEED` blocks in `administrative_audit_ledger` are evaluated cleanly alongside `MODERN` SHA-256 blocks without triggering false tampering alarms.
-- **Biometric Safeguards**: `biometric_consent_audit_logs` are never included in Admin Governance feeds, raw face photos are discarded in memory after embedding extraction, and Phase 3B identification cannot run until `BIOMETRIC_IDENTIFICATION_ENABLED=true` is intentionally configured.
+- **Biometric Safeguards**: `biometric_consent_audit_logs` are never included in Admin Governance feeds, raw face photos are discarded in memory after embedding extraction, and Phase 3B identification cannot run until `BIOMETRIC_IDENTIFICATION_ENABLED=true` is intentionally configured. While `BIOMETRIC_THRESHOLDS_CALIBRATED=false`, `/identify` returns only `UNCERTAIN` (`PROVISIONAL_CALIBRATION_ONLY`) or `UNKNOWN` proposals, `/apply-identifications` enforces duplicate-student rejection (`409 DUPLICATE_STUDENT_IN_BATCH`), finalized-session locking (`409`), and `manual_override=true` with tagged `attendance_verification_audits` entries, and unmatched students remain `UNVERIFIED` (never auto-`ABSENT`). Offline threshold calibration evaluation is available via `classsphere-backend/scripts/calibrate_biometric_thresholds.py --dataset-dir <path/to/labeled_faces>` (requiring `enrolled/<student_key>/` and `probes/<student_key>/` subfolders).
 
 ---
 

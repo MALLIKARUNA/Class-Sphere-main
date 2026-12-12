@@ -165,8 +165,8 @@ export const StudentSOS: React.FC = () => {
         );
       case 'EXTERNAL_HANDOFF_CONFIRMED':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-            <Check className="w-3 h-3 text-indigo-400" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-500/10 text-indigo-700 border border-indigo-500/30">
+            <Check className="w-3 h-3 text-indigo-700" />
             EXTERNAL HANDOFF CONFIRMED
           </span>
         );

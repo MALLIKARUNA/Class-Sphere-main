@@ -147,7 +147,7 @@ class StudentService:
             academic_status=profile_row["academic_status"],
         )
 
-        # 3. Overall Attendance Calculation
+        # 3. Overall Attendance Calculation (COMPLETED & finalized sessions only)
         overall_stmt = text("""
             SELECT count(*) as total,
                    count(*) FILTER (WHERE ar.status IN ('PRESENT', 'LATE')) as attended,
@@ -155,7 +155,11 @@ class StudentService:
                    count(*) FILTER (WHERE ar.status = 'LATE') as late,
                    count(*) FILTER (WHERE ar.status = 'ABSENT') as absent
             FROM attendance_records ar
+            JOIN attendance_sessions att_s ON att_s.id = ar.attendance_session_id
+            JOIN class_sessions cs ON cs.id = att_s.class_session_id
             WHERE ar.student_id = :stu_id
+              AND cs.status = 'COMPLETED'
+              AND att_s.is_finalized = TRUE
         """)
         overall_res = await session.execute(overall_stmt, {"stu_id": str(student_profile_id)})
         overall_row = overall_res.mappings().first() or {}
@@ -179,14 +183,42 @@ class StudentService:
             is_low_attendance=is_low,
         )
 
-        # 4. Subject-Wise Attendance Breakdown
+        # 4. Subject-Wise Attendance Breakdown (scoped to student's assigned section; COMPLETED & finalized only)
         subject_stmt = text("""
+            WITH assigned_subjects AS (
+                SELECT DISTINCT ts.subject_id
+                FROM timetable_slots ts
+                JOIN timetable_versions tv ON tv.id = ts.timetable_version_id
+                WHERE ts.section_id = :sec_id
+                  AND tv.approval_status = 'PUBLISHED'
+
+                UNION
+
+                SELECT DISTINCT fsa.subject_id
+                FROM faculty_subject_allocations fsa
+                WHERE fsa.section_id = :sec_id
+
+                UNION
+
+                SELECT DISTINCT ts2.subject_id
+                FROM class_sessions cs2
+                JOIN timetable_slots ts2 ON ts2.id = cs2.timetable_slot_id
+                WHERE ts2.section_id = :sec_id
+            )
             SELECT sub.id as subject_id, sub.code, sub.name,
-                   count(ar.id) as total_sessions,
-                   count(ar.id) FILTER (WHERE ar.status IN ('PRESENT', 'LATE')) as attended_sessions
-            FROM subjects sub
+                   COUNT(DISTINCT cs.id) FILTER (
+                       WHERE cs.status = 'COMPLETED'
+                         AND att_s.is_finalized = TRUE
+                   ) as total_sessions,
+                   COUNT(DISTINCT cs.id) FILTER (
+                       WHERE cs.status = 'COMPLETED'
+                         AND att_s.is_finalized = TRUE
+                         AND ar.status IN ('PRESENT', 'LATE')
+                   ) as attended_sessions
+            FROM assigned_subjects asub
+            JOIN subjects sub ON sub.id = asub.subject_id
             LEFT JOIN timetable_slots ts ON ts.subject_id = sub.id AND ts.section_id = :sec_id
-            LEFT JOIN class_sessions cs ON cs.timetable_slot_id = ts.id
+            LEFT JOIN class_sessions cs ON cs.timetable_slot_id = ts.id AND cs.status != 'CANCELLED'
             LEFT JOIN attendance_sessions att_s ON att_s.class_session_id = cs.id
             LEFT JOIN attendance_records ar ON ar.attendance_session_id = att_s.id AND ar.student_id = :stu_id
             WHERE sub.department_id = :dept_id
@@ -1690,11 +1722,21 @@ class StudentService:
                 code="STUDENT_PROFILE_NOT_FOUND",
             )
 
+        # Inject transaction-local student profile ID so FORCE RLS permits reading own attendance records
+        await session.execute(
+            text("SELECT set_config('app.current_student_profile_id', :stu_id, true)"),
+            {"stu_id": str(row["student_id"])},
+        )
+
         att_stmt = text("""
             SELECT count(*) as total,
-                   count(*) FILTER (WHERE status IN ('PRESENT', 'LATE')) as attended
-            FROM attendance_records
-            WHERE student_id = :stu_id
+                   count(*) FILTER (WHERE ar.status IN ('PRESENT', 'LATE')) as attended
+            FROM attendance_records ar
+            JOIN attendance_sessions att_s ON att_s.id = ar.attendance_session_id
+            JOIN class_sessions cs ON cs.id = att_s.class_session_id
+            WHERE ar.student_id = :stu_id
+              AND cs.status = 'COMPLETED'
+              AND att_s.is_finalized = TRUE
         """)
         att_res = await session.execute(att_stmt, {"stu_id": str(row["student_id"])})
         att_row = att_res.mappings().first() or {}

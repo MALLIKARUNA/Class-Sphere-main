@@ -185,6 +185,21 @@ export const FaceRegistration: React.FC = () => {
 
   const hasImageReady = Boolean(capturedDataUrl || uploadedFile);
   const isRegistered = Boolean(statusData?.is_registered);
+  const isInitialLoading = loading && !statusData;
+  const headerBadgeVariant = isInitialLoading
+    ? 'neutral'
+    : loadError && !statusData
+    ? 'warning'
+    : isRegistered
+    ? 'present'
+    : 'neutral';
+  const headerBadgeLabel = isInitialLoading
+    ? 'CHECKING STATUS...'
+    : loadError && !statusData
+    ? 'STATUS UNAVAILABLE'
+    : isRegistered
+    ? 'FACE REGISTERED'
+    : 'NOT REGISTERED';
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -193,8 +208,8 @@ export const FaceRegistration: React.FC = () => {
         subtitle="Phase 1 Biometric Enrollment · OpenCV Alignment + ArcFace Encrypted Vector"
         badge={
           <StatusPill
-            variant={isRegistered ? 'present' : 'neutral'}
-            label={isRegistered ? 'FACE REGISTERED' : 'NOT REGISTERED'}
+            variant={headerBadgeVariant}
+            label={headerBadgeLabel}
           />
         }
         actions={

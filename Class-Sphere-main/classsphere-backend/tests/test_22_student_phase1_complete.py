@@ -478,7 +478,9 @@ async def test_student_notifications_workflow(async_client, phase1_fixture):
 @pytest.mark.asyncio
 async def test_student_profile_endpoint(async_client, phase1_fixture):
     """
-    Verifies GET /api/v1/students/profile returns detailed academic information.
+    Verifies GET /api/v1/students/profile returns detailed academic information,
+    computes COMPLETED+finalized attendance percentage under student FORCE RLS,
+    and isolates attendance records between students.
     """
     token_a = await get_token_for(
         async_client,
@@ -486,9 +488,14 @@ async def test_student_profile_endpoint(async_client, phase1_fixture):
         phase1_fixture["student_a_email"],
         phase1_fixture["test_password"],
     )
-    headers = {"Authorization": f"Bearer {token_a}"}
+    token_b = await get_token_for(
+        async_client,
+        phase1_fixture["institution_id"],
+        phase1_fixture["student_b_email"],
+        phase1_fixture["test_password"],
+    )
 
-    res = await async_client.get("/api/v1/students/profile", headers=headers)
+    res = await async_client.get("/api/v1/students/profile", headers={"Authorization": f"Bearer {token_a}"})
     assert res.status_code == 200
     data = res.json()
     assert data["full_name"] == "Phase1 Student A"
@@ -496,4 +503,11 @@ async def test_student_profile_endpoint(async_client, phase1_fixture):
     assert "roll_number" in data
     assert "section_name" in data
     assert "batch_name" in data
-    assert "total_attendance_percentage" in data
+    # Session 1 ABSENT (COMPLETED+finalized), Session 2 PRESENT (COMPLETED+finalized),
+    # Session 3 IN_PROGRESS+unfinalized excluded -> 1/2 = 50.0%
+    assert data["total_attendance_percentage"] == 50.0
+
+    # Student B has 1 COMPLETED+finalized ABSENT record -> 0.0% (and never sees Student A's PRESENT)
+    res_b = await async_client.get("/api/v1/students/profile", headers={"Authorization": f"Bearer {token_b}"})
+    assert res_b.status_code == 200
+    assert res_b.json()["total_attendance_percentage"] == 0.0

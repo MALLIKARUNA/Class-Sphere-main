@@ -337,7 +337,7 @@ export const StudentAttendance: React.FC = () => {
       )}
 
       {/* Primary Tab Navigation */}
-      <div className="flex items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-fit">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-full sm:w-fit max-w-full">
         <button
           onClick={() => setActiveTab('history')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium transition-colors focus-ring min-h-[36px] ${
@@ -455,7 +455,7 @@ export const StudentAttendance: React.FC = () => {
                   else if (st === 'PRESENT') colorClasses = 'bg-emerald-500/20 text-emerald-700 font-semibold border-emerald-500/40';
                   else if (st === 'LATE') colorClasses = 'bg-amber-500/20 text-amber-800 font-semibold border-amber-500/40';
                   else if (st === 'ABSENT') colorClasses = 'bg-rose-500/20 text-rose-700 font-semibold border-rose-500/40';
-                  else if (st === 'UNVERIFIED') colorClasses = 'bg-slate-500/30 text-slate-200 font-semibold border-slate-500/50';
+                  else if (st === 'UNVERIFIED') colorClasses = 'bg-slate-200 text-slate-800 font-semibold border-slate-400';
                 }
 
                 return (

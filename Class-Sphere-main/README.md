@@ -19,7 +19,7 @@ ClassSphere is a privacy-preserving campus operations, attendance governance, ac
 ClassSphere supports four core roles plus multi-role accounts (with login-time role selection and refresh-token role preservation):
 
 - **`STUDENT` (`/student/*`)**: View class companion schedule, overall/subject-wise attendance, 7-day classroom activity comparison, submit attendance disputes, manage optional face registration/consent, and trigger Emergency SOS incidents.
-- **`FACULTY` (`/faculty/*`)**: Manage daily teaching sessions, review attendance rosters, submit audited manual attendance overrides, finalize attendance sessions, review classroom activity/alerts, acknowledge/escalate/resolve safety incidents, and run Phase 2 classroom face detection (with Phase 3B identification gated by config).
+- **`FACULTY` (`/faculty/*`)**: Start scheduled/published attendance sessions (`POST /api/v1/faculty/attendance/start`), review attendance rosters, submit audited manual attendance overrides, apply manually reviewed biometric candidates (`POST /api/v1/faculty/attendance/{session_id}/apply-identifications` when enabled), finalize attendance sessions, review classroom activity/alerts, acknowledge/escalate/resolve safety incidents, and run Phase 2 classroom face detection (with Phase 3B identification gated by `BIOMETRIC_IDENTIFICATION_ENABLED`).
 - **`HOD` (`/hod/*`)**: Department governance overview, student/faculty/class oversight, draft-validate-publish timetable workflow, attendance dispute review (`ACCEPT` / `REJECT`), safety alert & SOS resolution (`CAMPUS_RESOLVED`), and department SHA-256 ledger review (`/hod/admin-review`).
 - **`ADMIN` (`/admin/*`)**: Institution-scoped command dashboard (`/admin/dashboard`), department lifecycle & audit metrics (`/admin/departments`), user/role lifecycle & password resets (`/admin/users`), academic batches/sections/subjects/profile provisioning (`/admin/academics`), and Mode B dual-ledger governance & deep verification (`/admin/audit`).
 
@@ -101,7 +101,7 @@ cd classsphere-backend
 python -m scripts.seed_portal_demo
 ```
 
-Seeded login password for `INST-DEMO` demo personas (`student@classsphere.edu`, `faculty@classsphere.edu`, `hod@classsphere.edu`): `ClassSphere@2026`. (`INST-DEMO` does not include a seeded `ADMIN` demo button by design.)
+Seeded login password for `INST-DEMO` demo personas (`student@classsphere.edu`, `faculty@classsphere.edu`, `hod@classsphere.edu`): `ClassSphere@2026`. (`INST-DEMO` does not include a seeded `ADMIN` user by design, and the repository does not provide a standalone Admin bootstrap CLI script or public Admin signup endpoint; `POST /api/v1/admin/users` requires an authenticated `ADMIN` principal, while automated suites `test_31`–`test_37` provision temporary `ADMIN` rows under `classsphere_migrator`.)
 
 ### 3. Run Backend API
 
@@ -130,7 +130,7 @@ See [`mcp-server/README.md`](mcp-server/README.md) for configuring the stdio MCP
 
 ## Test & Verification Commands
 
-### Backend Regression Suite (`test_01` – `test_37`)
+### Backend Regression Suite (`test_01` – `test_38`)
 
 ```bash
 cd classsphere-backend
@@ -140,7 +140,22 @@ cd classsphere-backend
 .venv/bin/pytest -v
 ```
 
-Covers schema/extensions, timetable collisions, multi-tenant RLS, demo-fixture immutability, attendance disputes, idempotency, SOS lifecycle, cryptographic ledger integrity, security privileges, auth/JWT/RBAC, Student/Faculty/HOD workflows, Biometric Phases 1/2/3B, Admin Stages 2–7 modules, and full-system integration (`test_37`).
+Covers schema/extensions, timetable collisions, multi-tenant RLS, demo-fixture immutability, attendance disputes, idempotency, SOS lifecycle, cryptographic ledger integrity, security privileges, auth/JWT/RBAC, Student/Faculty/HOD workflows, Biometric Phases 1/2/3B, Admin Stages 2–7 modules (`test_31`–`test_37`), full-system integration (`test_37`), and Phase 3B face attendance end-to-end (`test_38`).
+
+> **Test isolation note (`INST-DEV` vs `INST-TEST`):** Suites `test_01`–`test_30` and `test_38` use `INST-TEST` or ephemeral `INST-P3B-TEST` tenants. Suites `test_31`–`test_37` expect no pre-existing `INST-DEV` institution (and `test_36`/`test_37` purge `INST-DEV`), so running the full suite requires `INST-DEV` not to hold manual QA data.
+
+### Offline Biometric Calibration Harness (Non-Mutating)
+
+```bash
+cd classsphere-backend
+.\.venv\Scripts\python.exe scripts/calibrate_biometric_thresholds.py --dataset-dir /path/to/labeled_faces
+```
+
+Expected dataset layout under `--dataset-dir`:
+- `enrolled/<student_key>/*.jpg|png|webp` — one or more reference portraits per enrolled student (centroid-averaged per `<student_key>`).
+- `probes/<student_key>/*.jpg|png|webp` — one or more probe portraits per known student (optional `probes/unknown/` folder for impostor probes).
+
+Reports TAR/FRR/FAR distributions cleanly labeled `UNVALIDATED_OFFLINE_REPORT` without modifying runtime flags (`BIOMETRIC_IDENTIFICATION_ENABLED` or `BIOMETRIC_THRESHOLDS_CALIBRATED`) or database records.
 
 ### Frontend Typecheck & Production Build
 
@@ -160,6 +175,8 @@ pnpm build
 pnpm smoke
 ```
 
+*(Note: `mcp-server` build and smoke checks were not re-executed during the final closing regression pass.)*
+
 ---
 
 ## Security & Tenant-Isolation Overview
@@ -178,13 +195,35 @@ pnpm smoke
 1. **Phase 1 — Student Face Registration (`Active`)**:
    - Students explicitly opt in under consent version `2026-phase1-v1` (`/student/face-registration`).
    - OpenCV YuNet + ArcFace (`w600k_r50.onnx`) extracts a 512-dimensional float32 vector in memory and discards the raw photograph immediately without disk storage.
-   - Embeddings are encrypted with AES-256-GCM bound to `(institution_id, student_id, model_name)` via Authenticated Associated Data (AAD).
+   - Embeddings are encrypted with AES-256-GCM bound to `(institution_id, student_id, model_name)` via Authenticated Associated Data (AAD), and actions are recorded in `biometric_consent_audit_logs`.
    - Biometric consent logs (`biometric_consent_audit_logs`) are intentionally excluded from Admin governance/audit feeds.
 2. **Phase 2 — Classroom Face Detection (`Active`)**:
    - `POST /api/v1/faculty/face-detection` runs `yolov8n-face-lindevs.onnx` to localize faces and return bounding boxes plus ephemeral crops for review without storing images or modifying attendance.
-3. **Phase 3B — Classroom 1:N Student Identification (`Implemented Behind Disabled Feature Flag`)**:
-   - `GET /api/v1/faculty/face-identification/status` and `POST /api/v1/faculty/attendance/{session_id}/identify` implement session-scoped Hungarian 1:1 candidate matching, but remain **disabled by default** (`BIOMETRIC_IDENTIFICATION_ENABLED=false`, returning `503 BIOMETRIC_IDENTIFICATION_DISABLED`, and `BIOMETRIC_THRESHOLDS_CALIBRATED=false`).
-   - Even when enabled, Phase 3B is strictly advisory and never creates, modifies, or deletes attendance records automatically; empirical classroom threshold calibration and human-confirmed roster commitment remain deferred before production rollout.
+3. **Phase 3B — Classroom 1:N Student Identification & Roster Application (`Gated by Default`)**:
+   - `POST /api/v1/faculty/attendance/start` opens an `IN_PROGRESS` session and initializes active enrolled students as `UNVERIFIED` (never pre-marked `ABSENT`).
+   - `GET /api/v1/faculty/face-identification/status`, `POST /api/v1/faculty/attendance/{session_id}/identify`, and `POST /api/v1/faculty/attendance/{session_id}/apply-identifications` implement session-scoped Hungarian 1:1 matching, duplicate-student rejection (`409 DUPLICATE_STUDENT_IN_BATCH`), finalized-session locks (`409`), and audited `PRESENT` confirmation (`attendance_verification_audits`).
+   - By default, **`BIOMETRIC_IDENTIFICATION_ENABLED=false`** (returning `503 BIOMETRIC_IDENTIFICATION_DISABLED` on `/identify` and provisional/matched apply requests) and **`BIOMETRIC_THRESHOLDS_CALIBRATED=false`**.
+   - While `BIOMETRIC_THRESHOLDS_CALIBRATED=false`, `/identify` never emits `MATCHED`; candidates remain `UNCERTAIN` (`PROVISIONAL_CALIBRATION_ONLY`), requiring manual faculty selection, and confirmed records set `manual_override=true`. Unmatched students always stay `UNVERIFIED` and are never automatically marked `ABSENT`.
+
+---
+
+## Final Handover Verification Evidence & Known Limitations
+
+- **Frontend Checks (`frontend/`)**:
+  - `npm.cmd run typecheck` (`tsc -p tsconfig.active.json --noEmit`): **PASS** (`0` errors).
+  - `npm.cmd run build` (`tsc -p tsconfig.active.json && vite build`): **PASS** (`1601` modules transformed).
+- **Backend Non-Destructive Subset (`test_01`–`test_30`, `test_38`)**:
+  - Executed with `--ignore` on `test_31`–`test_37` to preserve active Stage 11 `INST-DEV` QA data: **`221 passed, 3 failed, 13 warnings in 59.31s`**.
+  - The `3` failures (`test_04_demo_fixtures_immutability.py` ×2 and `test_09_fixture_and_audit_regression.py` ×1) stem solely from `1` non-demo `IN_PROGRESS` session (`class_sessions.id = a7c16ec4-1f88-4c6b-81b2-0736a3b32007`, `47` `UNVERIFIED` `attendance_records`) started on `2026-12-11` inside `INST-DEMO` (`92` sessions vs expected `91` demo sessions).
+  - The `42` tests across `test_31`–`test_37` (Admin Stages 2–7 and full-system integration) were excluded in the final run because they assert `INST-DEV` absence or purge `INST-DEV`.
+- **Browser & RBAC Verification (`INST-DEV`)**:
+  - Read-only CDP browser verification passed across `STUDENT`, `FACULTY`, and `HOD` portals (`15` routes on desktop `1280×840` and mobile `390×844`, cross-role route isolation, `216` API requests with `0` `4xx`/`5xx`, `0` console errors, `0` JS exceptions).
+  - Live Admin API RBAC checks passed (`401` unauthenticated; `403 INSUFFICIENT_ROLE_PERMISSIONS` for `STUDENT`, `FACULTY`, and `HOD`). Authenticated `/admin/*` browser verification was **not** executed in the final pass because no `ADMIN` account exists in the preserved database (`INST-DEMO` has no Admin by design; Stage 11 `INST-DEV` seeded Student/Faculty/HOD only).
+- **Stage 11 Biometric Verification (`INST-DEV`)**:
+  - Negative upload checks (`422 NO_FACE_DETECTED`, `422 INVALID_IMAGE_FORMAT`), positive single-face Phase 1 enrollment (`200`, `512`-D AES-256-GCM + `CONSENT_AND_REGISTER` audit), positive Phase 2 detection (`200`, `1` face at `91%`), and controlled provisional Phase 3B tests (`TC-01`–`TC-08`) passed with `BIOMETRIC_THRESHOLDS_CALIBRATED=false` throughout and `BIOMETRIC_IDENTIFICATION_ENABLED` restored to `false`.
+- **Key Known Limitations**:
+  - **Biometric threshold calibration**: `BIOMETRIC_THRESHOLDS_CALIBRATED` remains `false`; no labeled multi-person classroom validation dataset has been collected yet, and live UI positive checks used a single-face photo (`team_photo.jpg`). Multi-face competition relies on synthetic vector unit/E2E tests (`test_28`, `test_38`), not accuracy benchmarks.
+  - **Scope**: Local academic platform configuration only; production hardening (TLS termination, persistent RS256/AES key management, refresh-token revocation ledger, production deployment) is out of scope.
 
 ---
 

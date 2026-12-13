@@ -58,7 +58,7 @@ SESSION_SELECT = """
            room.room_number, room.building,
            fu.full_name AS faculty_name, fp.id AS faculty_profile_id,
            att.id AS attendance_session_id, att.present_count, att.late_count,
-           att.unverified_count, att.total_enrolled, att.is_finalized,
+           att.unverified_count, att.total_enrolled, att.is_finalized, att.finalized_at,
            (SELECT COUNT(*) FROM activity_events ae WHERE ae.class_session_id = cs.id) AS activity_event_count
     FROM class_sessions cs
     LEFT JOIN timetable_slots ts ON ts.id = cs.timetable_slot_id
@@ -175,6 +175,56 @@ async def resolve_faculty(session: AsyncSession, user: AuthenticatedUser) -> Dic
     return dict(row)
 
 
+async def _authorize_session_staff_access(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    session_id: str,
+) -> Dict[str, Any]:
+    """
+    Verifies that a class session exists inside the caller's PostgreSQL RLS scope
+    and enforces FACULTY assignment ownership (`cs.actual_faculty_id`).
+    HOD and ADMIN retain department/institution-scoped access via RLS.
+    """
+    try:
+        normalized_session_id = str(validate_uuid_input(session_id, "session_id"))
+    except ValueError as exc:
+        raise AppException(
+            "Invalid class session identifier",
+            code="INVALID_SESSION_ID",
+            status_code=422,
+        ) from exc
+
+    if user.role not in {"FACULTY", "HOD", "ADMIN"}:
+        raise PermissionDeniedError("Staff access is required for this session", code="FORBIDDEN")
+
+    faculty: Optional[Dict[str, Any]] = None
+    if user.role == "FACULTY":
+        faculty = await resolve_faculty(session, user)
+
+    cs_rows = await _rows(
+        session,
+        """
+        SELECT cs.id, cs.department_id, cs.actual_faculty_id, cs.status
+        FROM class_sessions cs
+        WHERE cs.id = :session_id
+        """,
+        {"session_id": normalized_session_id},
+    )
+    if not cs_rows:
+        raise NotFoundError(
+            "Class session not found in your permitted scope",
+            code="SESSION_NOT_FOUND",
+        )
+
+    cs_row = cs_rows[0]
+    if faculty is not None and str(cs_row["actual_faculty_id"]) != str(faculty["id"]):
+        raise PermissionDeniedError(
+            "You are not the assigned faculty for this class session",
+            code="SESSION_NOT_ASSIGNED_TO_FACULTY",
+        )
+    return cs_row
+
+
 async def student_seat(session: AsyncSession, student: Dict[str, Any]) -> str:
     idx = await _scalar(
         session,
@@ -227,6 +277,7 @@ def _session_item(row: Dict[str, Any]) -> Dict[str, Any]:
         "session_date": _iso(row.get("session_date")),
         "status": row.get("status"),
         "attendance_taken": row.get("attendance_session_id") is not None,
+        "is_finalized": bool(row.get("is_finalized")),
         "present_count": present,
         "late_count": late,
         "unverified_count": unverified,
@@ -824,7 +875,10 @@ async def faculty_dashboard(session: AsyncSession, user: AuthenticatedUser) -> D
         SELECT COUNT(*) FROM attendance_records ar
         JOIN attendance_sessions att ON att.id = ar.attendance_session_id
         JOIN class_sessions cs ON cs.id = att.class_session_id
-        WHERE cs.actual_faculty_id = :faculty_id AND ar.status = 'UNVERIFIED'
+        WHERE cs.actual_faculty_id = :faculty_id
+          AND ar.status = 'UNVERIFIED'
+          AND att.is_finalized IS FALSE
+          AND cs.status != 'CANCELLED'
         """,
         {"faculty_id": str(faculty["id"])},
     )
@@ -930,6 +984,7 @@ async def faculty_alerts(session: AsyncSession, user: AuthenticatedUser) -> Dict
 
 
 async def class_log(session: AsyncSession, user: AuthenticatedUser, session_id: str) -> Dict[str, Any]:
+    await _authorize_session_staff_access(session, user, session_id)
     rows = await _session_rows(session, "cs.id = :session_id", {"session_id": session_id})
     if not rows:
         raise NotFoundError("Class session not found in your permitted scope", code="SESSION_NOT_FOUND")
@@ -967,6 +1022,7 @@ async def class_log(session: AsyncSession, user: AuthenticatedUser, session_id: 
 async def attendance_session_detail(
     session: AsyncSession, user: AuthenticatedUser, session_id: str
 ) -> Dict[str, Any]:
+    await _authorize_session_staff_access(session, user, session_id)
     header = await _rows(
         session,
         SESSION_SELECT + " WHERE cs.id = :session_id",
@@ -1001,10 +1057,10 @@ async def attendance_session_detail(
         "room_number": item["room_number"],
         "status": "FINALIZED" if header[0]["is_finalized"] else ("ACTIVE" if item["status"] == "IN_PROGRESS" else "CLOSED"),
         "started_at": _iso(header[0]["started_at"]),
-        "closed_at": _iso(header[0]["ended_at"]),
+        "closed_at": _iso(header[0]["ended_at"] or header[0]["finalized_at"]),
         "detected_faces_count": item["total_enrolled"],
         "verified_matches_count": item["present_count"] + item["late_count"],
-        "pending_reviews_count": item["unverified_count"],
+        "pending_reviews_count": 0 if header[0]["is_finalized"] else item["unverified_count"],
         "present_count": item["present_count"],
         "late_count": item["late_count"],
         "unverified_count": item["unverified_count"],
@@ -1036,6 +1092,7 @@ async def override_attendance_record(
     new_status: str,
     reason: str,
 ) -> Dict[str, Any]:
+    await _authorize_session_staff_access(session, user, session_id)
     if new_status not in {"PRESENT", "LATE", "UNVERIFIED", "ABSENT"}:
         raise ConflictError("Unsupported attendance status", code="INVALID_STATUS")
     if not reason or len(reason.strip()) < 5:
@@ -1097,33 +1154,61 @@ async def override_attendance_record(
 async def finalize_attendance_session(
     session: AsyncSession, user: AuthenticatedUser, session_id: str
 ) -> Dict[str, Any]:
+    await _authorize_session_staff_access(session, user, session_id)
     row = await _rows(
         session,
         """
-        SELECT att.id, att.is_finalized
+        SELECT att.id, att.is_finalized, cs.status AS class_status, cs.ended_at
         FROM attendance_sessions att
-        JOIN class_sessions cs ON cs.id = att.class_session_id
+        JOIN class_sessions cs
+          ON cs.id = att.class_session_id
+         AND cs.department_id = att.department_id
         WHERE cs.id = :session_id
+        FOR UPDATE OF att, cs
         """,
         {"session_id": session_id},
     )
     if not row:
         raise NotFoundError("Attendance session not found", code="ATTENDANCE_NOT_FOUND")
+    if row[0]["class_status"] == "CANCELLED":
+        raise ConflictError(
+            "Cancelled class sessions cannot be finalized",
+            code="SESSION_CANCELLED",
+        )
     if row[0]["is_finalized"]:
         raise ConflictError("Attendance session is already finalized", code="ALREADY_FINALIZED")
 
-    await recompute_attendance_counts(session, str(row[0]["id"]))
+    att_id = str(row[0]["id"])
+    await recompute_attendance_counts(session, att_id)
     await session.execute(
         text(
             """
             UPDATE attendance_sessions
-            SET is_finalized = true, finalized_at = CURRENT_TIMESTAMP
+            SET is_finalized = true,
+                finalized_at = COALESCE(finalized_at, CURRENT_TIMESTAMP)
             WHERE id = :att_id
             """
         ),
-        {"att_id": str(row[0]["id"])},
+        {"att_id": att_id},
     )
-    return {"session_id": session_id, "attendance_session_id": str(row[0]["id"]), "is_finalized": True}
+    await session.execute(
+        text(
+            """
+            UPDATE class_sessions
+            SET status = 'COMPLETED',
+                ended_at = COALESCE(ended_at, CURRENT_TIMESTAMP)
+            WHERE id = :session_id
+              AND status IN ('SCHEDULED', 'IN_PROGRESS')
+            """
+        ),
+        {"session_id": session_id},
+    )
+    return {
+        "session_id": session_id,
+        "attendance_session_id": att_id,
+        "is_finalized": True,
+        "class_session_status": "COMPLETED",
+    }
 
 
 async def start_attendance_session(
@@ -1642,6 +1727,7 @@ async def apply_biometric_identifications(
 async def session_activity_summary(
     session: AsyncSession, user: AuthenticatedUser, session_id: str
 ) -> Dict[str, Any]:
+    await _authorize_session_staff_access(session, user, session_id)
     rows = await _rows(
         session,
         """
@@ -1734,11 +1820,22 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
         session,
         """
         SELECT
-          (SELECT COUNT(*) FROM student_profiles) AS students,
-          (SELECT COUNT(*) FROM faculty_profiles WHERE is_active) AS faculty,
-          (SELECT COUNT(*) FROM sections) AS sections,
-          (SELECT COUNT(*) FROM subjects) AS subjects,
-          (SELECT COUNT(*) FROM attendance_records) AS attendance_records
+          (SELECT COUNT(*)
+           FROM student_profiles sp
+           JOIN users u ON u.id = sp.user_id
+           JOIN sections s ON s.id = sp.section_id
+           WHERE u.is_active IS TRUE AND sp.academic_status = 'ACTIVE' AND s.is_active IS TRUE) AS students,
+          (SELECT COUNT(*)
+           FROM faculty_profiles fp
+           JOIN users u ON u.id = fp.user_id
+           WHERE fp.is_active IS TRUE AND u.is_active IS TRUE) AS faculty,
+          (SELECT COUNT(*) FROM sections WHERE is_active IS TRUE) AS sections,
+          (SELECT COUNT(*) FROM subjects WHERE is_active IS TRUE) AS subjects,
+          (SELECT COUNT(*)
+           FROM attendance_records ar
+           JOIN attendance_sessions att ON att.id = ar.attendance_session_id
+           JOIN class_sessions cs ON cs.id = att.class_session_id
+           WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE) AS attendance_records
         """,
         {},
     )
@@ -1753,6 +1850,8 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
         JOIN attendance_sessions att ON att.id = ar.attendance_session_id
         JOIN class_sessions cs ON cs.id = att.class_session_id
         WHERE cs.session_date = :today
+          AND cs.status = 'COMPLETED'
+          AND att.is_finalized IS TRUE
         """,
         {"today": today},
     )
@@ -1763,14 +1862,15 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
         session,
         """
         SELECT subj.code AS subject_code, subj.name AS subject_name,
-               COUNT(ar.id) AS total,
-               COUNT(*) FILTER (WHERE ar.status IN ('PRESENT','LATE')) AS present
+               COUNT(ar.id) FILTER (WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE) AS total,
+               COUNT(*) FILTER (WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE AND ar.status IN ('PRESENT','LATE')) AS present
         FROM subjects subj
         LEFT JOIN timetable_slots ts ON ts.subject_id = subj.id
         LEFT JOIN class_sessions cs ON cs.timetable_slot_id = ts.id
         LEFT JOIN attendance_sessions att ON att.class_session_id = cs.id
         LEFT JOIN attendance_records ar ON ar.attendance_session_id = att.id
-        GROUP BY subj.code, subj.name
+        WHERE subj.is_active IS TRUE
+        GROUP BY subj.id, subj.code, subj.name
         ORDER BY subj.code
         """,
         {},
@@ -1790,7 +1890,7 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
         session,
         """
         SELECT fp.id, u.full_name, fp.employee_code, fp.designation, fp.max_weekly_hours,
-               COUNT(DISTINCT cs.id) AS sessions_conducted,
+               COUNT(DISTINCT cs.id) FILTER (WHERE cs.status = 'COMPLETED') AS sessions_conducted,
                COUNT(DISTINCT ts.id) AS weekly_slots
         FROM faculty_profiles fp
         JOIN users u ON u.id = fp.user_id
@@ -1799,6 +1899,7 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
             WHERE tv.id = ts.timetable_version_id AND tv.approval_status = 'PUBLISHED'
         )
         LEFT JOIN class_sessions cs ON cs.actual_faculty_id = fp.id
+        WHERE fp.is_active IS TRUE AND u.is_active IS TRUE
         GROUP BY fp.id, u.full_name, fp.employee_code, fp.designation, fp.max_weekly_hours
         ORDER BY u.full_name
         """,
@@ -1817,7 +1918,9 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
         for r in faculty_rows
     ]
 
-    at_risk = await _student_attendance_rows(session, threshold=75.0, limit=10)
+    at_risk, at_risk_total = await _student_attendance_rows_with_total(
+        session, threshold=75.0, limit=10
+    )
 
     return {
         "department": {
@@ -1839,7 +1942,7 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
             "sessions_today": len(sessions_today),
             "attendance_records": _i(base["attendance_records"]),
             "today_attendance_percentage": round((present / total_records) * 100, 1) if total_records else 0.0,
-            "at_risk_students": len(at_risk),
+            "at_risk_students": at_risk_total,
         },
         "sessions_today": sessions_today,
         "subject_attendance": subject_attendance,
@@ -1849,27 +1952,62 @@ async def hod_dashboard(session: AsyncSession, user: AuthenticatedUser) -> Dict[
     }
 
 
-async def _student_attendance_rows(
+async def _student_attendance_rows_with_total(
     session: AsyncSession, threshold: float = 75.0, limit: int = 100
-) -> List[Dict[str, Any]]:
+) -> tuple[List[Dict[str, Any]], int]:
+    apply_threshold = bool(threshold and threshold > 0)
     rows = await _rows(
         session,
         """
-        SELECT sp.id, sp.roll_number, u.full_name, sec.name AS section_name,
-               COUNT(ar.id) AS conducted,
-               COUNT(*) FILTER (WHERE ar.status IN ('PRESENT','LATE')) AS attended,
-               COUNT(*) FILTER (WHERE ar.status = 'ABSENT') AS missed,
-               COUNT(*) FILTER (WHERE ar.status = 'UNVERIFIED') AS unverified
-        FROM student_profiles sp
-        JOIN users u ON u.id = sp.user_id
-        JOIN sections sec ON sec.id = sp.section_id
-        LEFT JOIN attendance_records ar ON ar.student_id = sp.id
-        GROUP BY sp.id, sp.roll_number, u.full_name, sec.name
-        ORDER BY sp.roll_number
+        WITH stats AS (
+            SELECT sp.id, sp.roll_number, u.full_name, sec.name AS section_name,
+                   COUNT(ar.id) FILTER (
+                       WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE
+                   ) AS conducted,
+                   COUNT(*) FILTER (
+                       WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE
+                         AND ar.status IN ('PRESENT','LATE')
+                   ) AS attended,
+                   COUNT(*) FILTER (
+                       WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE
+                         AND ar.status = 'ABSENT'
+                   ) AS missed,
+                   COUNT(*) FILTER (
+                       WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE
+                         AND ar.status = 'UNVERIFIED'
+                   ) AS unverified
+            FROM student_profiles sp
+            JOIN users u ON u.id = sp.user_id
+            JOIN sections sec ON sec.id = sp.section_id
+            LEFT JOIN attendance_records ar ON ar.student_id = sp.id
+            LEFT JOIN attendance_sessions att ON att.id = ar.attendance_session_id
+            LEFT JOIN class_sessions cs ON cs.id = att.class_session_id
+            WHERE u.is_active IS TRUE
+              AND sp.academic_status = 'ACTIVE'
+              AND sec.is_active IS TRUE
+            GROUP BY sp.id, sp.roll_number, u.full_name, sec.name
+        ),
+        scored AS (
+            SELECT id, roll_number, full_name, section_name,
+                   conducted, attended, missed, unverified,
+                   CASE
+                       WHEN conducted > 0 THEN ROUND((attended::numeric * 100.0) / conducted, 1)::float
+                       ELSE 0.0
+                   END AS pct
+            FROM stats
+        )
+        SELECT id, roll_number, full_name, section_name,
+               conducted, attended, missed, unverified, pct,
+               COUNT(*) OVER () AS total_matching
+        FROM scored
+        WHERE (:apply_threshold IS FALSE) OR (conducted > 0 AND pct < :threshold)
+        ORDER BY CASE WHEN conducted > 0 THEN 0 ELSE 1 END, pct ASC, roll_number ASC
+        LIMIT :limit
         """,
-        {},
+        {"apply_threshold": apply_threshold, "threshold": float(threshold or 0.0), "limit": limit},
     )
-    items = []
+    items: List[Dict[str, Any]] = []
+    total_matching = _i(rows[0]["total_matching"]) if rows else 0
     for r in rows:
         conducted = _i(r["conducted"])
         attended = _i(r["attended"])
@@ -1885,13 +2023,17 @@ async def _student_attendance_rows(
                 "classes_missed": _i(r["missed"]),
                 "classes_unverified": _i(r["unverified"]),
                 "attendance_percentage": pct,
-                "status": _attendance_status(pct),
+                "status": "NO_DATA" if conducted == 0 else _attendance_status(pct),
             }
         )
-    if threshold:
-        items = [i for i in items if i["attendance_percentage"] < threshold]
-    items.sort(key=lambda x: x["attendance_percentage"])
-    return items[:limit]
+    return items, total_matching
+
+
+async def _student_attendance_rows(
+    session: AsyncSession, threshold: float = 75.0, limit: int = 100
+) -> List[Dict[str, Any]]:
+    items, _ = await _student_attendance_rows_with_total(session, threshold=threshold, limit=limit)
+    return items
 
 
 async def hod_faculty_overview(session: AsyncSession, user: AuthenticatedUser) -> Dict[str, Any]:
@@ -1900,10 +2042,10 @@ async def hod_faculty_overview(session: AsyncSession, user: AuthenticatedUser) -
         """
         SELECT fp.id, u.full_name, u.email, fp.employee_code, fp.designation, fp.max_weekly_hours,
                COUNT(DISTINCT ts.id) AS weekly_slots,
-               COUNT(DISTINCT cs.id) AS sessions_conducted,
-               COUNT(ar.id) AS attendance_records,
-               COUNT(*) FILTER (WHERE ar.status IN ('PRESENT','LATE')) AS present_records,
-               array_agg(DISTINCT subj.code) AS subject_codes
+               COUNT(DISTINCT cs.id) FILTER (WHERE cs.status = 'COMPLETED') AS sessions_conducted,
+               COUNT(DISTINCT ar.id) FILTER (WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE) AS attendance_records,
+               COUNT(DISTINCT ar.id) FILTER (WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE AND ar.status IN ('PRESENT','LATE')) AS present_records,
+               array_agg(DISTINCT subj.code) FILTER (WHERE subj.is_active IS TRUE) AS subject_codes
         FROM faculty_profiles fp
         JOIN users u ON u.id = fp.user_id
         LEFT JOIN timetable_slots ts ON ts.faculty_id = fp.id AND EXISTS (
@@ -1914,6 +2056,7 @@ async def hod_faculty_overview(session: AsyncSession, user: AuthenticatedUser) -
         LEFT JOIN class_sessions cs ON cs.actual_faculty_id = fp.id
         LEFT JOIN attendance_sessions att ON att.class_session_id = cs.id
         LEFT JOIN attendance_records ar ON ar.attendance_session_id = att.id
+        WHERE fp.is_active IS TRUE AND u.is_active IS TRUE
         GROUP BY fp.id, u.full_name, u.email, fp.employee_code, fp.designation, fp.max_weekly_hours
         ORDER BY u.full_name
         """,
@@ -1949,17 +2092,19 @@ async def hod_class_overview(session: AsyncSession, user: AuthenticatedUser) -> 
         session,
         """
         SELECT sec.id, sec.name AS section_name, b.name AS batch_name,
-               COUNT(DISTINCT sp.id) AS enrolled,
-               COUNT(DISTINCT cs.id) AS sessions,
-               COUNT(ar.id) AS records,
-               COUNT(*) FILTER (WHERE ar.status IN ('PRESENT','LATE')) AS present
+               COUNT(DISTINCT sp.id) FILTER (WHERE sp.academic_status = 'ACTIVE' AND u.is_active IS TRUE) AS enrolled,
+               COUNT(DISTINCT cs.id) FILTER (WHERE cs.status = 'COMPLETED') AS sessions,
+               COUNT(DISTINCT ar.id) FILTER (WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE) AS records,
+               COUNT(DISTINCT ar.id) FILTER (WHERE cs.status = 'COMPLETED' AND att.is_finalized IS TRUE AND ar.status IN ('PRESENT','LATE')) AS present
         FROM sections sec
         JOIN academic_batches b ON b.id = sec.batch_id
         LEFT JOIN student_profiles sp ON sp.section_id = sec.id
+        LEFT JOIN users u ON u.id = sp.user_id
         LEFT JOIN timetable_slots ts ON ts.section_id = sec.id
         LEFT JOIN class_sessions cs ON cs.timetable_slot_id = ts.id
         LEFT JOIN attendance_sessions att ON att.class_session_id = cs.id
         LEFT JOIN attendance_records ar ON ar.attendance_session_id = att.id
+        WHERE sec.is_active IS TRUE
         GROUP BY sec.id, sec.name, b.name
         ORDER BY sec.name
         """,
@@ -2461,7 +2606,30 @@ async def transition_incident(
 async def get_incident_history(
     session: AsyncSession, user: AuthenticatedUser, incident_id: str, source: str
 ) -> Dict[str, Any]:
-    if source.upper() == "SOS":
+    try:
+        normalized_id = str(validate_uuid_input(incident_id, "incident_id"))
+    except ValueError as exc:
+        raise AppException(
+            "Invalid incident identifier",
+            code="INVALID_INCIDENT_ID",
+            status_code=422,
+        ) from exc
+
+    if user.role not in {"FACULTY", "HOD", "ADMIN"}:
+        raise PermissionDeniedError("Only faculty, HOD or admin accounts may inspect incident history")
+
+    normalized_source = (source or "").strip().upper()
+    if normalized_source not in ALLOWED_INCIDENT_TRANSITIONS:
+        raise ConflictError("Unknown incident source", code="INVALID_SOURCE")
+
+    if normalized_source == "SOS":
+        parent = await _rows(
+            session,
+            "SELECT id FROM sos_incidents WHERE id = :id",
+            {"id": normalized_id},
+        )
+        if not parent:
+            raise NotFoundError("SOS incident not found", code="SOS_NOT_FOUND")
         rows = await _rows(
             session,
             """
@@ -2471,9 +2639,16 @@ async def get_incident_history(
             WHERE h.sos_incident_id = :id
             ORDER BY h.created_at
             """,
-            {"id": incident_id},
+            {"id": normalized_id},
         )
     else:
+        parent = await _rows(
+            session,
+            "SELECT id FROM alerts WHERE id = :id",
+            {"id": normalized_id},
+        )
+        if not parent:
+            raise NotFoundError("Alert not found", code="ALERT_NOT_FOUND")
         rows = await _rows(
             session,
             """
@@ -2483,11 +2658,11 @@ async def get_incident_history(
             WHERE h.alert_id = :id
             ORDER BY h.created_at
             """,
-            {"id": incident_id},
+            {"id": normalized_id},
         )
     return {
-        "incident_id": incident_id,
-        "source": source.upper(),
+        "incident_id": normalized_id,
+        "source": normalized_source,
         "history": [
             {
                 "timestamp": _iso(r["created_at"]),

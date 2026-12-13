@@ -481,7 +481,8 @@ export const AdminDashboard: React.FC = () => {
                     attendance ({kpis.sessions_with_attendance}/{kpis.conducted_sessions} ={' '}
                     {kpis.attendance_capture_rate.toFixed(1)}%).{' '}
                     <strong>Student Attendance %</strong> reflects Present + Late marks across{' '}
-                    {kpis.total_attendance_records.toLocaleString()} student records (
+                    {kpis.total_attendance_records.toLocaleString()} captured operational records
+                    (active &amp; completed sessions, {kpis.finalized_sessions} finalized;{' '}
                     {kpis.student_attendance_percentage.toFixed(1)}%).
                   </p>
                 </div>

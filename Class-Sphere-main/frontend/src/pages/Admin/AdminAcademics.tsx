@@ -779,7 +779,7 @@ export const AdminAcademics: React.FC = () => {
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       <PageHeader
-        eyebrow="Institution Administration · Stage 5"
+        eyebrow="Institution Administration · Academics"
         title="Academic Management"
         description="Configure academic batches, student sections, subjects, and linked student/faculty profiles across departments."
         badge={<StatusPill variant="info" label="RLS Scoped" />}
@@ -960,7 +960,7 @@ export const AdminAcademics: React.FC = () => {
 
           {activeTab === 'students' ? (
             <div
-              className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-surface-raised border border-glass-border w-fit"
+              className="flex flex-wrap sm:flex-nowrap items-center gap-1 p-1 rounded-xl bg-surface-raised border border-glass-border w-full sm:w-fit max-w-full"
               role="group"
               aria-label="Filter students by academic status"
             >
@@ -988,7 +988,7 @@ export const AdminAcademics: React.FC = () => {
             </div>
           ) : (
             <div
-              className="flex items-center gap-1 p-1 rounded-xl bg-surface-raised border border-glass-border w-fit"
+              className="flex flex-wrap sm:flex-nowrap items-center gap-1 p-1 rounded-xl bg-surface-raised border border-glass-border w-full sm:w-fit max-w-full"
               role="group"
               aria-label="Filter by active status"
             >

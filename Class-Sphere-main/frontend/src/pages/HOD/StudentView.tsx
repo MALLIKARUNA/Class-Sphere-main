@@ -10,7 +10,7 @@ import { hodApi } from '../../services/api';
 import { useApiQuery } from '../../hooks/useApiQuery';
 
 const riskVariant = (status: string): StatusVariant =>
-  status === 'ON_TRACK' ? 'present' : status === 'AT_RISK' ? 'late' : 'absent';
+  status === 'ON_TRACK' ? 'present' : status === 'AT_RISK' ? 'late' : status === 'NO_DATA' ? 'neutral' : 'absent';
 
 export const StudentView: React.FC = () => {
   const { data, loading, error, refetch } = useApiQuery(() => hodApi.getStudentOverview(), []);
@@ -57,7 +57,7 @@ export const StudentView: React.FC = () => {
             className="w-full h-10 pl-9 pr-3 bg-surface-deep text-text-primary text-xs rounded-xl border border-input-border focus-ring placeholder:text-text-muted"
           />
         </div>
-        <div className="flex items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-fit overflow-x-auto">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-full sm:w-fit max-w-full">
           {(['ALL', 'ON_TRACK', 'AT_RISK', 'CRITICAL'] as const).map((value) => (
             <button
               key={value}
@@ -116,7 +116,7 @@ export const StudentView: React.FC = () => {
                       <td className="py-3 px-3 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <span className="font-mono font-semibold text-text-primary">
-                            {student.attendance_percentage.toFixed(1)}%
+                            {student.classes_conducted > 0 ? `${student.attendance_percentage.toFixed(1)}%` : '—'}
                           </span>
                           <StatusPill variant={riskVariant(student.status)} label={student.status.replace('_', ' ')} />
                         </div>

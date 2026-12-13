@@ -92,6 +92,8 @@ class ClassroomFaceIdentificationResponse(BaseModel):
     identification_enabled: bool
     calibration_status: CalibrationStatus
     attendance_modified: bool = False
+    auto_applied_count: int = 0
+    auto_applied_student_ids: List[UUID] = Field(default_factory=list)
     detector_model: str
     alignment_model: str = "yunet-2023mar-onnx"
     recognition_model: str

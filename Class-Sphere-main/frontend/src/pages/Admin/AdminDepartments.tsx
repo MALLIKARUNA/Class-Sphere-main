@@ -375,7 +375,7 @@ export const AdminDepartments: React.FC = () => {
           </div>
 
           <div
-            className="flex items-center gap-1.5 p-1 rounded-xl bg-surface-raised border border-glass-border w-fit"
+            className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 rounded-xl bg-surface-raised border border-glass-border w-full sm:w-fit max-w-full"
             role="group"
             aria-label="Filter departments by status"
           >

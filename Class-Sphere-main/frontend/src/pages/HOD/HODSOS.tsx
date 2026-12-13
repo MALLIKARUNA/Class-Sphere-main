@@ -88,7 +88,7 @@ export const HODSOS: React.FC = () => {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-mono text-text-muted">{item.incident_code ?? 'SOS'}</span>
                     <StatusPill
-                      variant={item.status === 'RESOLVED' ? 'present' : item.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
+                      variant={isClosedStatus(item.status) ? 'present' : item.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
                       label={item.status}
                     />
                   </div>

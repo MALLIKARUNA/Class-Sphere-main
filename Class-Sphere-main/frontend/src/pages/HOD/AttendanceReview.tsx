@@ -39,7 +39,7 @@ export const AttendanceReview: React.FC = () => {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
               { label: 'Attendance today', value: `${data.kpis.today_attendance_percentage.toFixed(1)}%` },
-              { label: 'Records today', value: data.kpis.attendance_records },
+              { label: 'Finalized records', value: data.kpis.attendance_records },
               { label: 'Sessions today', value: data.kpis.sessions_today },
               { label: 'Students below 75%', value: data.kpis.at_risk_students },
             ].map((kpi) => (

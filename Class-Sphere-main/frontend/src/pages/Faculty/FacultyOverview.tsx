@@ -155,7 +155,7 @@ export const FacultyOverview: React.FC = () => {
           },
           {
             icon: <Activity className="w-5 h-5" />,
-            tone: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/20',
+            tone: 'text-indigo-700 bg-indigo-500/10 border-indigo-500/30',
             label: 'Activity events',
             value: data.kpis.activity_events_7d,
             note: 'observable, last 7 days',

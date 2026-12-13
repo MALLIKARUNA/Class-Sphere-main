@@ -807,6 +807,8 @@ export interface ClassroomFaceIdentificationResponse {
   identification_enabled: boolean;
   calibration_status: CalibrationStatus;
   attendance_modified: boolean;
+  auto_applied_count?: number;
+  auto_applied_student_ids?: string[];
   detector_model: string;
   alignment_model: string;
   recognition_model: string;

@@ -304,15 +304,18 @@ async def apply_biometric_identifications(
 )
 async def identify_classroom_students(
     session_id: str,
+    request: Request,
     image: UploadFile = File(..., description="Classroom group photograph (JPEG, PNG, or WebP)"),
     current_user: AuthenticatedUser = Depends(require_staff),
     session: AsyncSession = Depends(get_authenticated_db_session),
 ) -> ClassroomFaceIdentificationResponse:
     image_bytes = await image.read()
+    client_ip = request.client.host if request.client else None
     return await classroom_identification_service.identify_session_faces(
         session=session,
         current_user=current_user,
         session_id=session_id,
         image_bytes=image_bytes,
         content_type=image.content_type,
+        ip_address=client_ip,
     )

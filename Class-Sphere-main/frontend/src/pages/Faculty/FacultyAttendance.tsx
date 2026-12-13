@@ -57,6 +57,9 @@ export const FacultyAttendance: React.FC = () => {
     }
   }, [today, sessionId, searchParams]);
 
+  const withSession = (path: string) =>
+    sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
+
   const startableSlots = today?.startable_slots ?? [];
   const unstartedClasses = (today?.classes ?? []).filter(
     (c) => !c.attendance_taken && c.status !== 'COMPLETED' && c.status !== 'CANCELLED'
@@ -137,14 +140,14 @@ export const FacultyAttendance: React.FC = () => {
         actions={
           <div className="flex items-center gap-2">
             <StatusPill variant="present" label="LIVE TENANT DATA" pulse />
-            <Button variant="secondary" size="sm" onClick={() => navigate('/faculty/class-log')}>
+            <Button variant="secondary" size="sm" onClick={() => navigate(withSession('/faculty/class-log'))}>
               Class log →
             </Button>
           </div>
         }
       />
 
-      <div className="flex items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-fit">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-full sm:w-fit max-w-full">
         <button
           type="button"
           onClick={() => setActiveView('session')}
@@ -262,7 +265,9 @@ export const FacultyAttendance: React.FC = () => {
             id="session-select"
             value={sessionId}
             onChange={(e) => {
-              setSessionId(e.target.value);
+              const nextId = e.target.value;
+              setSessionId(nextId);
+              setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
               setOverridingId(null);
               setActionError(null);
             }}
@@ -372,7 +377,7 @@ export const FacultyAttendance: React.FC = () => {
                 { label: 'Late', value: session.late_count, tone: 'text-amber-800' },
                 { label: 'Unverified', value: session.unverified_count, tone: 'text-rose-700' },
                 { label: 'Absent', value: session.absent_count, tone: 'text-text-muted' },
-                { label: 'Detected faces', value: session.detected_faces_count, tone: 'text-teal' },
+                { label: 'Enrolled roster', value: session.detected_faces_count, tone: 'text-teal' },
               ].map((item) => (
                 <div key={item.label} className="p-3 rounded-xl bg-surface-raised border border-glass-border">
                   <span className={`text-2xl font-bold font-mono block ${item.tone}`}>{item.value}</span>

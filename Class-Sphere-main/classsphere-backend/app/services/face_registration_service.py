@@ -112,7 +112,7 @@ class FaceRegistrationService:
             arcface_embedder_ready=engine_status.arcface_embedder_ready,
             execution_provider=engine_status.execution_provider,
             engine_status_message=engine_status.status_message,
-            official_attendance_connected=False,
+            official_attendance_connected=bool(settings.BIOMETRIC_IDENTIFICATION_ENABLED),
         )
 
     @classmethod
@@ -225,7 +225,7 @@ class FaceRegistrationService:
             arcface_embedder_ready=engine_status.arcface_embedder_ready,
             execution_provider=engine_status.execution_provider,
             engine_status_message=engine_status.status_message,
-            official_attendance_connected=False,
+            official_attendance_connected=bool(settings.BIOMETRIC_IDENTIFICATION_ENABLED),
         )
 
     @classmethod

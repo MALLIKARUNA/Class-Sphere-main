@@ -841,3 +841,244 @@ async def test_apply_identifications_security_and_validation_guards(async_client
         )
         demo = cur.fetchone()
         assert demo == {"inst": 1, "users": 99, "students": 93}
+
+
+async def test_identify_auto_marks_matched_present_only_when_both_flags_true(
+    async_client, phase3b_env, monkeypatch, migrator_conn
+):
+    """
+    Verifies Option A automatic PRESENT marking on calibrated identification:
+    1. BIOMETRIC_IDENTIFICATION_ENABLED=False -> 503, all students stay UNVERIFIED.
+    2. ENABLED=True & CALIBRATED=False -> provisional UNCERTAIN only, attendance_modified=False, all UNVERIFIED.
+    3. ENABLED=True & CALIBRATED=True -> MATCHED stu1 auto-marked PRESENT (manual_override=False,
+       BIOMETRIC_MATCH_CONFIRMED audit); UNCERTAIN stu2 & undetected stu3 stay UNVERIFIED; 0 ABSENT.
+    4. Repeated /identify call prevents duplicates and audit spam (attendance_modified=False, auto_applied_count=0).
+    """
+    v1 = _unit_vec(101)
+    v2 = _unit_vec(202)
+    v3_unknown = _unit_vec(303)
+
+    from app.services import face_registration_service as frs_mod
+    from app.services.biometric_pipeline import BiometricExtractionResult
+    from app.services.classroom_identification_service import FaceAlignmentResult
+
+    calls = {"n": 0}
+
+    def _fake_extract(_img_bytes: bytes) -> BiometricExtractionResult:
+        calls["n"] += 1
+        vec = v1 if calls["n"] == 1 else v2
+        return BiometricExtractionResult(embedding=vec, quality_score=0.93, model_name=settings.ARCFACE_MODEL_NAME)
+
+    monkeypatch.setattr(frs_mod.biometric_pipeline, "extract_embedding", _fake_extract)
+
+    inst_id = phase3b_env["inst_id"]
+    stu1_token = (await _login(async_client, inst_id, "stu1@p3b.test", phase3b_env["password"])).json()["access_token"]
+    stu2_token = (await _login(async_client, inst_id, "stu2@p3b.test", phase3b_env["password"])).json()["access_token"]
+    fac1_token = (await _login(async_client, inst_id, "fac1@p3b.test", phase3b_env["password"])).json()["access_token"]
+
+    # When both flags are false, Student registration reports official_attendance_connected=False
+    r_stat_off = await async_client.get("/api/v1/students/face-registration", headers=_auth(stu1_token))
+    assert r_stat_off.status_code == 200
+    assert r_stat_off.json()["official_attendance_connected"] is False
+
+    jpg = _sample_jpg()
+    assert (
+        await async_client.post(
+            "/api/v1/students/face-registration",
+            headers=_auth(stu1_token),
+            files={"image": ("s1.jpg", jpg, "image/jpeg")},
+            data={"consent_accepted": "true", "consent_version": settings.BIOMETRIC_CONSENT_VERSION},
+        )
+    ).status_code == 200
+    assert (
+        await async_client.post(
+            "/api/v1/students/face-registration",
+            headers=_auth(stu2_token),
+            files={"image": ("s2.jpg", jpg, "image/jpeg")},
+            data={"consent_accepted": "true", "consent_version": settings.BIOMETRIC_CONSENT_VERSION},
+        )
+    ).status_code == 200
+
+    assert (
+        await async_client.post(
+            "/api/v1/faculty/attendance/start",
+            headers=_auth(fac1_token),
+            json={"class_session_id": str(phase3b_env["scheduled_cs_id"])},
+        )
+    ).status_code == 200
+
+    class _StubOrt:
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+        def run(self, _out, _inp):
+            return [np.zeros((1, 5, 1), dtype=np.float32)]
+
+    monkeypatch.setattr(yolo_face_detector, "_ensure_session", lambda: (_StubOrt(), "in", "out"))
+    monkeypatch.setattr(
+        YoloFaceDetector,
+        "postprocess_detections",
+        staticmethod(lambda **_kw: [(20, 20, 80, 80, 0.96), (120, 20, 80, 80, 0.94), (220, 20, 80, 80, 0.91)]),
+    )
+    monkeypatch.setattr(classroom_identification_service, "_ensure_recognition_models", lambda: (object(), object()))
+
+    align_vecs = [
+        _close_vec(v1, 0.004, 601),
+        (0.41 * v2.astype(np.float64) + np.sqrt(max(0.0, 1.0 - 0.41**2)) * _unit_vec(777).astype(np.float64)).astype(np.float32),
+        v3_unknown,
+    ]
+    align_iter = {"i": 0}
+
+    def _fake_align(*_args, **_kwargs):
+        idx = align_iter["i"]
+        align_iter["i"] += 1
+        vec = (align_vecs[idx] / np.linalg.norm(align_vecs[idx])).astype(np.float32)
+        return FaceAlignmentResult("ALIGNED", 45.0, vec)
+
+    monkeypatch.setattr(classroom_identification_service, "_align_and_embed_yolo_face", _fake_align)
+
+    # 1. Both flags False -> 503
+    monkeypatch.setattr(settings, "BIOMETRIC_IDENTIFICATION_ENABLED", False)
+    monkeypatch.setattr(settings, "BIOMETRIC_THRESHOLDS_CALIBRATED", False)
+    r_off = await async_client.post(
+        f"/api/v1/faculty/attendance/{phase3b_env['scheduled_cs_id']}/identify",
+        headers=_auth(fac1_token),
+        files={"image": ("room.jpg", jpg, "image/jpeg")},
+    )
+    assert r_off.status_code == 503
+
+    # 2. Identification enabled, thresholds uncalibrated -> no auto PRESENT marking
+    monkeypatch.setattr(settings, "BIOMETRIC_IDENTIFICATION_ENABLED", True)
+    r_stat_on = await async_client.get("/api/v1/students/face-registration", headers=_auth(stu1_token))
+    assert r_stat_on.json()["official_attendance_connected"] is True
+
+    align_iter["i"] = 0
+    r_prov = await async_client.post(
+        f"/api/v1/faculty/attendance/{phase3b_env['scheduled_cs_id']}/identify",
+        headers=_auth(fac1_token),
+        files={"image": ("room.jpg", jpg, "image/jpeg")},
+    )
+    assert r_prov.status_code == 200
+    assert r_prov.json()["attendance_modified"] is False
+    assert r_prov.json()["auto_applied_count"] == 0
+
+    # 3. Both flags True -> MATCHED stu1 auto-marked PRESENT; UNCERTAIN stu2 & undetected stu3 remain UNVERIFIED
+    monkeypatch.setattr(settings, "BIOMETRIC_THRESHOLDS_CALIBRATED", True)
+    align_iter["i"] = 0
+    r_auto = await async_client.post(
+        f"/api/v1/faculty/attendance/{phase3b_env['scheduled_cs_id']}/identify",
+        headers=_auth(fac1_token),
+        files={"image": ("room.jpg", jpg, "image/jpeg")},
+    )
+    assert r_auto.status_code == 200, r_auto.text
+    auto_data = r_auto.json()
+    assert auto_data["attendance_modified"] is True
+    assert auto_data["auto_applied_count"] == 1
+    assert auto_data["auto_applied_student_ids"] == [str(phase3b_env["stu1_pid"])]
+
+    with migrator_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT ar.student_id, ar.status, ar.manual_override
+            FROM attendance_records ar
+            JOIN attendance_sessions att ON att.id = ar.attendance_session_id
+            WHERE att.class_session_id = %s;
+            """,
+            (phase3b_env["scheduled_cs_id"],),
+        )
+        rows = {row["student_id"]: row for row in cur.fetchall()}
+        assert len(rows) == 3
+        assert rows[phase3b_env["stu1_pid"]]["status"] == "PRESENT"
+        assert rows[phase3b_env["stu1_pid"]]["manual_override"] is False
+        assert rows[phase3b_env["stu2_pid"]]["status"] == "UNVERIFIED"
+        assert rows[phase3b_env["stu3_pid"]]["status"] == "UNVERIFIED"
+        assert all(r["status"] != "ABSENT" for r in rows.values())
+
+        cur.execute(
+            """
+            SELECT reason
+            FROM attendance_verification_audits ava
+            JOIN attendance_records ar ON ar.id = ava.attendance_record_id
+            JOIN attendance_sessions att ON att.id = ar.attendance_session_id
+            WHERE att.class_session_id = %s;
+            """,
+            (phase3b_env["scheduled_cs_id"],),
+        )
+        audits = cur.fetchall()
+        assert len(audits) == 1
+        assert "BIOMETRIC_MATCH_CONFIRMED" in audits[0]["reason"]
+
+    # 4. Duplicate-photo retry does not create duplicate records or audit spam
+    align_iter["i"] = 0
+    r_repeat = await async_client.post(
+        f"/api/v1/faculty/attendance/{phase3b_env['scheduled_cs_id']}/identify",
+        headers=_auth(fac1_token),
+        files={"image": ("room.jpg", jpg, "image/jpeg")},
+    )
+    assert r_repeat.status_code == 200
+    assert r_repeat.json()["attendance_modified"] is False
+    assert r_repeat.json()["auto_applied_count"] == 0
+
+    with migrator_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM attendance_verification_audits ava
+            JOIN attendance_records ar ON ar.id = ava.attendance_record_id
+            JOIN attendance_sessions att ON att.id = ar.attendance_session_id
+            WHERE att.class_session_id = %s;
+            """,
+            (phase3b_env["scheduled_cs_id"],),
+        )
+        assert cur.fetchone()["cnt"] == 1
+
+
+def test_calibrate_classroom_probe_extraction_pipeline(tmp_path, monkeypatch):
+    """Verify calibration harness evaluates probes through YOLO -> ROI -> YuNet -> ArcFace without portrait fallback."""
+    from app.services.biometric_pipeline import BiometricExtractionResult, biometric_pipeline
+    from app.services.classroom_identification_service import FaceAlignmentResult
+    from scripts.calibrate_biometric_thresholds import run_dataset_calibration
+
+    (tmp_path / "enrolled" / "stu_01").mkdir(parents=True)
+    (tmp_path / "probes" / "stu_01").mkdir(parents=True)
+    (tmp_path / "probes" / "unknown").mkdir(parents=True)
+    jpg = _sample_jpg()
+    (tmp_path / "enrolled" / "stu_01" / "ref.jpg").write_bytes(jpg)
+    (tmp_path / "probes" / "stu_01" / "class.jpg").write_bytes(jpg)
+    (tmp_path / "probes" / "unknown" / "empty.jpg").write_bytes(jpg)
+
+    v_known = _unit_vec(901)
+    portrait_calls = {"n": 0}
+    classroom_calls = {"n": 0}
+
+    def _portrait_extract(_bytes: bytes) -> BiometricExtractionResult:
+        portrait_calls["n"] += 1
+        return BiometricExtractionResult(embedding=v_known, quality_score=0.95, model_name=settings.ARCFACE_MODEL_NAME)
+
+    monkeypatch.setattr(biometric_pipeline, "extract_embedding", _portrait_extract)
+
+    class _StubOrt:
+        def run(self, _out, _inp):
+            return [np.zeros((1, 5, 1), dtype=np.float32)]
+
+    monkeypatch.setattr(yolo_face_detector, "_ensure_session", lambda: (_StubOrt(), "in", "out"))
+    monkeypatch.setattr(classroom_identification_service, "_ensure_recognition_models", lambda: (object(), object()))
+
+    # Return 1 YOLO face for probes/stu_01/class.jpg and 0 faces for probes/unknown/empty.jpg
+    box_seq = iter([[(20, 20, 80, 80, 0.92)], []])
+    monkeypatch.setattr(YoloFaceDetector, "postprocess_detections", staticmethod(lambda **_kw: next(box_seq)))
+
+    def _classroom_align(*_args, **_kwargs):
+        classroom_calls["n"] += 1
+        return FaceAlignmentResult("ALIGNED", 40.0, _close_vec(v_known, 0.01, 902))
+
+    monkeypatch.setattr(classroom_identification_service, "_align_and_embed_yolo_face", _classroom_align)
+
+    report = run_dataset_calibration(str(tmp_path), probe_mode="classroom")
+    assert report["probe_mode"] == "classroom"
+    assert report["calibration_status"] == "UNVALIDATED_OFFLINE_REPORT"
+    # Portrait extractor ran ONLY for enrolled/ (1 file), NOT for probes/!
+    assert portrait_calls["n"] == 1
+    assert classroom_calls["n"] == 1
+    assert report["known_probes"] == 1
+    assert any("NO_YOLO_FACE_DETECTED" in err for err in report["extraction_errors"])

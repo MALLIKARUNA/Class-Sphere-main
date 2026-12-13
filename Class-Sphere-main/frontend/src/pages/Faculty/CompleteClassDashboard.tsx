@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Clock, AlertTriangle, Smartphone, MessageSquare, DoorOpen, Activity, ShieldCheck } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { SurfacePanel } from '../../components/ui/SurfacePanel';
@@ -13,15 +13,22 @@ import { useApiQuery } from '../../hooks/useApiQuery';
 
 export const CompleteClassDashboard: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { data: today } = useApiQuery(() => facultyApi.getTodayClasses(), []);
-  const [sessionId, setSessionId] = useState<string>('');
+  const [sessionId, setSessionId] = useState<string>(() => searchParams.get('sessionId') ?? '');
 
   useEffect(() => {
-    if (!sessionId && today?.classes.length) {
+    const paramId = searchParams.get('sessionId');
+    if (paramId && paramId !== sessionId) {
+      setSessionId(paramId);
+    } else if (!sessionId && today?.classes.length) {
       const live = today.classes.find((c) => c.status === 'IN_PROGRESS') ?? today.classes[0];
       setSessionId(live.session_id ?? live.id);
     }
-  }, [today, sessionId]);
+  }, [today, sessionId, searchParams]);
+
+  const withSession = (path: string) =>
+    sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
 
   const { data: session, loading, error, refetch } = useApiQuery(
     () => attendanceApi.getSession(sessionId),
@@ -52,7 +59,7 @@ export const CompleteClassDashboard: React.FC = () => {
         actions={
           <div className="flex items-center gap-2">
             <StatusPill variant="present" label="LIVE TENANT DATA" pulse />
-            <Button variant="secondary" size="sm" onClick={() => navigate('/faculty/class-log')}>
+            <Button variant="secondary" size="sm" onClick={() => navigate(withSession('/faculty/class-log'))}>
               Class log →
             </Button>
           </div>
@@ -67,7 +74,11 @@ export const CompleteClassDashboard: React.FC = () => {
           <select
             id="dashboard-session-select"
             value={sessionId}
-            onChange={(e) => setSessionId(e.target.value)}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setSessionId(nextId);
+              setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
+            }}
             className="w-full h-10 bg-surface-deep text-text-primary text-xs rounded-xl border border-input-border px-3 focus-ring"
           >
             {today.classes.map((c) => (
@@ -157,7 +168,7 @@ export const CompleteClassDashboard: React.FC = () => {
                 </div>
                 <div className="space-y-1 text-[11px] font-mono text-text-secondary">
                   <div className="flex justify-between">
-                    <span className="text-text-muted">Detected faces</span>
+                    <span className="text-text-muted">Enrolled roster</span>
                     <span className="text-text-primary">{session.detected_faces_count}</span>
                   </div>
                   <div className="flex justify-between">
@@ -232,14 +243,14 @@ export const CompleteClassDashboard: React.FC = () => {
             </div>
 
             <div className="pt-4 border-t border-glass-border flex flex-col sm:flex-row items-center justify-between gap-3">
-              <Button variant="secondary" size="md" onClick={() => navigate('/faculty/class-log')}>
+              <Button variant="secondary" size="md" onClick={() => navigate(withSession('/faculty/class-log'))}>
                 ← Class timeline
               </Button>
               <div className="flex gap-2">
-                <Button variant="ghost" size="md" onClick={() => navigate('/faculty/activity')}>
+                <Button variant="ghost" size="md" onClick={() => navigate(withSession('/faculty/activity'))}>
                   Per-student events
                 </Button>
-                <Button variant="primary" size="md" onClick={() => navigate('/faculty/attendance')}>
+                <Button variant="primary" size="md" onClick={() => navigate(withSession('/faculty/attendance'))}>
                   Correct attendance
                 </Button>
               </div>

@@ -68,13 +68,13 @@ export const CompleteFacultyDashboard: React.FC = () => {
 
               <div className="p-5 rounded-2xl bg-surface-raised border border-glass-border text-center space-y-1">
                 <span className="text-xs font-bold uppercase tracking-wider text-text-muted block">Activity events</span>
-                <span className="text-4xl font-bold font-mono text-sky-400 block">{totalEvents}</span>
+                <span className="text-4xl font-bold font-mono text-sky-700 block">{totalEvents}</span>
                 <span className="text-[11px] text-text-secondary block">across today's sessions</span>
               </div>
 
               <div className="p-5 rounded-2xl bg-surface-raised border border-glass-border text-center space-y-1">
                 <span className="text-xs font-bold uppercase tracking-wider text-text-muted block">Open incidents</span>
-                <span className="text-4xl font-bold font-mono text-amber-400 block">{openAlerts}</span>
+                <span className="text-4xl font-bold font-mono text-amber-800 block">{openAlerts}</span>
                 <span className="text-[11px] text-text-secondary block">{data.kpis.pending_reviews} pending reviews</span>
               </div>
             </div>
@@ -111,7 +111,7 @@ export const CompleteFacultyDashboard: React.FC = () => {
                             <span className="text-text-muted font-normal">· {row.section_name}</span>
                           </td>
                           <td className="py-3.5 px-3">{row.room_number ?? 'TBA'}</td>
-                          <td className="py-3.5 px-3 text-sky-400">
+                          <td className="py-3.5 px-3 text-sky-700">
                             {row.attendance_taken
                               ? `${row.present_count}/${row.total_enrolled} · ${row.late_count} late`
                               : 'not taken'}
@@ -174,7 +174,7 @@ export const CompleteFacultyDashboard: React.FC = () => {
           {openAlerts > 0 && (
             <SurfacePanel variant="deep" className="p-5 border border-amber-500/25 bg-amber-500/5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-text-secondary">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0" />
                 <span>{openAlerts} incident(s) in your sessions still need a decision.</span>
               </div>
               <Button variant="secondary" size="sm" onClick={() => navigate('/faculty/alerts')}>

@@ -121,7 +121,7 @@ class AdminDashboardKpis(BaseModel):
     biometric_revoked_students: int = 0
     biometric_coverage_percentage: float = 0.0
 
-    # Bounded Recent-Window Audit Summary (full verification deferred to Stage 7)
+    # Bounded Recent-Window Audit Summary (full verification via /admin/audit)
     total_audit_blocks: int = 0
     sampled_audit_blocks: int = 0
     legacy_seed_blocks_in_sample: int = 0

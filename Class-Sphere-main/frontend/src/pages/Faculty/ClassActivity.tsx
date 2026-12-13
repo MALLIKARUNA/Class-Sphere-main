@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Smartphone, MessageSquare, Activity, DoorOpen, ShieldCheck } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { SurfacePanel } from '../../components/ui/SurfacePanel';
@@ -13,15 +13,22 @@ import { useApiQuery } from '../../hooks/useApiQuery';
 
 export const ClassActivity: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { data: today } = useApiQuery(() => facultyApi.getTodayClasses(), []);
-  const [sessionId, setSessionId] = useState<string>('');
+  const [sessionId, setSessionId] = useState<string>(() => searchParams.get('sessionId') ?? '');
 
   useEffect(() => {
-    if (!sessionId && today?.classes.length) {
+    const paramId = searchParams.get('sessionId');
+    if (paramId && paramId !== sessionId) {
+      setSessionId(paramId);
+    } else if (!sessionId && today?.classes.length) {
       const live = today.classes.find((c) => c.status === 'IN_PROGRESS') ?? today.classes[0];
       setSessionId(live.session_id ?? live.id);
     }
-  }, [today, sessionId]);
+  }, [today, sessionId, searchParams]);
+
+  const withSession = (path: string) =>
+    sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
 
   const { data, loading, error, refetch } = useApiQuery(
     () => eventApi.getIndividualSummary(sessionId),
@@ -50,7 +57,7 @@ export const ClassActivity: React.FC = () => {
         actions={
           <div className="flex items-center gap-2">
             <StatusPill variant="present" label="LIVE TENANT DATA" pulse />
-            <Button variant="secondary" size="sm" onClick={() => navigate('/faculty/class-log')}>
+            <Button variant="secondary" size="sm" onClick={() => navigate(withSession('/faculty/class-log'))}>
               Class log →
             </Button>
           </div>
@@ -65,7 +72,11 @@ export const ClassActivity: React.FC = () => {
           <select
             id="activity-class-select"
             value={sessionId}
-            onChange={(e) => setSessionId(e.target.value)}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setSessionId(nextId);
+              setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
+            }}
             className="w-full h-10 bg-surface-deep text-text-primary text-xs rounded-xl border border-input-border px-3 focus-ring"
           >
             {today.classes.map((c) => (

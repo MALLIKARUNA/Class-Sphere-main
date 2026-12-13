@@ -60,7 +60,7 @@ export const AdminReview: React.FC = () => {
             </SurfacePanel>
           </div>
 
-          <div className="flex items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-fit">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-full sm:w-fit max-w-full">
             {(['corrections', 'ledger'] as const).map((value) => (
               <button
                 key={value}

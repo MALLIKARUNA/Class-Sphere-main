@@ -403,7 +403,7 @@ export const AdminUsers: React.FC = () => {
       <PageHeader
         eyebrow="Institution Administration · Identity"
         title="Users & Roles"
-        description="Provision core accounts, manage role assignments, reset passwords, and govern access status. Student and faculty academic cohort profiles are deferred to Stage 5."
+        description="Provision core accounts, manage role assignments, reset passwords, and govern access status. Student and faculty academic cohort profiles are managed separately in Academic Management."
         badge={<StatusPill variant="info" label="Account & Role Layer" />}
         actions={
           <Button
@@ -417,12 +417,12 @@ export const AdminUsers: React.FC = () => {
         }
       />
 
-      {/* Explicit Architectural Separation Notice (Account vs Stage 5 Academic Profile) */}
+      {/* Explicit Architectural Separation Notice (Account vs Academic Profile Provisioning) */}
       <SurfacePanel variant="raised" className="p-4 flex items-start gap-3">
         <Info className="w-4 h-4 text-teal shrink-0 mt-0.5" />
         <div className="text-xs text-text-secondary leading-relaxed space-y-1">
           <p className="font-semibold text-text-primary">
-            Account Identity vs. Academic Profile Provisioning (Stage 5)
+            Account Identity vs. Academic Profile Provisioning
           </p>
           <p>
             Accounts created here grant authentication and RBAC authorization immediately across{' '}
@@ -431,7 +431,11 @@ export const AdminUsers: React.FC = () => {
             <code className="font-mono text-text-primary">FACULTY</code>, and{' '}
             <code className="font-mono text-text-primary">STUDENT</code> roles. Linking{' '}
             <code className="font-mono text-text-primary">student_profiles</code> (batches/sections) and{' '}
-            <code className="font-mono text-text-primary">faculty_profiles</code> happens separately in Stage 5 Academic Management.
+            <code className="font-mono text-text-primary">faculty_profiles</code> happens separately in{' '}
+            <Link to="/admin/academics" className="font-semibold text-teal hover:underline">
+              Academic Management
+            </Link>
+            .
           </p>
         </div>
       </SurfacePanel>
@@ -560,7 +564,7 @@ export const AdminUsers: React.FC = () => {
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div
-            className="flex items-center gap-1.5 p-1 rounded-xl bg-surface-raised border border-glass-border w-fit"
+            className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 rounded-xl bg-surface-raised border border-glass-border w-full sm:w-fit max-w-full"
             role="group"
             aria-label="Filter users by status"
           >
@@ -677,7 +681,7 @@ export const AdminUsers: React.FC = () => {
                           <p className="text-[11px] font-mono text-text-muted mt-0.5">
                             {u.academic_profile_mode === 'NOT_APPLICABLE'
                               ? 'No academic profile required'
-                              : 'Academic profile separate (Stage 5)'}
+                              : 'Academic profile managed separately'}
                           </p>
                         </td>
                         <td className="py-4 px-4">
@@ -798,7 +802,7 @@ export const AdminUsers: React.FC = () => {
                     <p className="font-mono text-text-muted">
                       {u.academic_profile_mode === 'NOT_APPLICABLE'
                         ? 'Admin Scope (No Academic Profile)'
-                        : 'Account Only (Stage 5 Profiles Separate)'}
+                        : 'Account Only (Academic Profiles Separate)'}
                     </p>
                   </div>
 
@@ -1528,7 +1532,7 @@ export const AdminUsers: React.FC = () => {
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-                      Academic Profile Status (Stage 5 Layer)
+                      Academic Profile Status
                     </h3>
                     <StatusPill
                       variant={
@@ -1625,7 +1629,7 @@ export const AdminUsers: React.FC = () => {
                         <span>Identity Ready · No Linked Academic Profile Yet</span>
                       </div>
                       <p>
-                        This account can sign in immediately. Provision a linked Student or Faculty academic profile in Stage 5 Academic Management to enable cohort and timetable workflows.
+                        This account can sign in immediately. Provision a linked Student or Faculty academic profile in Academic Management to enable cohort and timetable workflows.
                       </p>
                       {detailData.department_id && (
                         <Link

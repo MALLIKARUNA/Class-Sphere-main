@@ -55,8 +55,8 @@ _MAX_WATCH_ITEMS = 12
 _AUDIT_GOVERNANCE_NOTE = (
     "Recent department audit ledger entries are verified within a bounded sample window "
     f"(latest {_LEDGER_SAMPLE_LIMIT} blocks per department). Legacy pre-seeded blocks "
-    "are preserved separately; institution-wide unscoped events and full chain diagnostics "
-    "are deferred to Stage 7 Governance & Audit."
+    "are preserved separately; open Governance & Audit (/admin/audit) for institution-wide "
+    "audit logs and full cryptographic chain verification."
 )
 
 

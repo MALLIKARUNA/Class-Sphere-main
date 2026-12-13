@@ -283,12 +283,22 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
       setOutcomeFilter('ALL');
       setIgnoredByDetId({});
 
-      // Only pre-stage calibrated MATCHED faces as PRESENT candidates; provisional/uncertain stay unconfirmed.
+      const autoAppliedIds = new Set(response.auto_applied_student_ids ?? []);
+      if (response.attendance_modified || (response.auto_applied_count ?? 0) > 0) {
+        onRosterApplied?.();
+      }
+
+      // Stage un-applied calibrated MATCHED faces if not already auto-marked PRESENT; provisional/uncertain stay unconfirmed.
       const preConfirmed: Record<string, BiometricApplyCandidateItem> = {};
       if (response.calibration_status === 'CALIBRATED') {
         const usedStudents = new Set<string>();
         for (const det of response.detections) {
-          if (det.outcome === 'MATCHED' && det.matched_student && !usedStudents.has(det.matched_student.student_id)) {
+          if (
+            det.outcome === 'MATCHED' &&
+            det.matched_student &&
+            !autoAppliedIds.has(det.matched_student.student_id) &&
+            !usedStudents.has(det.matched_student.student_id)
+          ) {
             usedStudents.add(det.matched_student.student_id);
             preConfirmed[det.detection_id] = {
               student_id: det.matched_student.student_id,
@@ -818,6 +828,11 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                   {filteredIdDetections.map((det) => {
                     const isActive = activeDetectionId === det.detection_id;
                     const confirmed = confirmedByDetId[det.detection_id];
+                    const isAutoMarked =
+                      idResult?.calibration_status === 'CALIBRATED' &&
+                      det.outcome === 'MATCHED' &&
+                      Boolean(det.matched_student) &&
+                      (idResult.auto_applied_student_ids ?? []).includes(det.matched_student!.student_id);
                     const isIgnored = Boolean(ignoredByDetId[det.detection_id]);
 
                     return (
@@ -841,7 +856,8 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                             <div className="flex flex-wrap items-center justify-between gap-1.5">
                               <span className="text-xs font-bold text-text-primary">{det.detection_id}</span>
                               <div className="flex items-center gap-1.5">
-                                {confirmed && <StatusPill variant="present" label="STAGED PRESENT" />}
+                                {isAutoMarked && <StatusPill variant="present" label="AUTO-MARKED PRESENT" />}
+                                {!isAutoMarked && confirmed && <StatusPill variant="present" label="STAGED PRESENT" />}
                                 {isIgnored && !confirmed && <StatusPill variant="neutral" label="UNCLASSIFIED" />}
                                 <StatusPill variant={outcomePillVariant(det.outcome)} label={det.outcome} />
                               </div>
@@ -879,36 +895,45 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                                 : ''}
                             </p>
                             <div className="flex flex-wrap gap-1.5">
-                              <Button
-                                variant={confirmed?.student_id === det.matched_student.student_id ? 'primary' : 'secondary'}
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const ms = det.matched_student!;
-                                  const owner = confirmedStudentOwners.get(ms.student_id);
-                                  if (owner && owner !== det.detection_id) return;
-                                  handleSelectCandidate(det, ms.student_id, ms.similarity_score, false);
-                                }}
-                                disabled={
-                                  Boolean(confirmedStudentOwners.get(det.matched_student.student_id)) &&
-                                  confirmedStudentOwners.get(det.matched_student.student_id) !== det.detection_id
-                                }
-                              >
-                                {confirmed?.student_id === det.matched_student.student_id
-                                  ? 'Confirmed PRESENT ✓'
-                                  : 'Confirm Match (PRESENT)'}
-                              </Button>
-                              {confirmed?.student_id === det.matched_student.student_id && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleClearDetectionChoice(det.detection_id, true);
-                                  }}
-                                >
-                                  Leave Unclassified
-                                </Button>
+                              {isAutoMarked ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Automatically marked PRESENT in roster
+                                </span>
+                              ) : (
+                                <>
+                                  <Button
+                                    variant={confirmed?.student_id === det.matched_student.student_id ? 'primary' : 'secondary'}
+                                    size="sm"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const ms = det.matched_student!;
+                                      const owner = confirmedStudentOwners.get(ms.student_id);
+                                      if (owner && owner !== det.detection_id) return;
+                                      handleSelectCandidate(det, ms.student_id, ms.similarity_score, false);
+                                    }}
+                                    disabled={
+                                      Boolean(confirmedStudentOwners.get(det.matched_student.student_id)) &&
+                                      confirmedStudentOwners.get(det.matched_student.student_id) !== det.detection_id
+                                    }
+                                  >
+                                    {confirmed?.student_id === det.matched_student.student_id
+                                      ? 'Confirmed PRESENT ✓'
+                                      : 'Confirm Match (PRESENT)'}
+                                  </Button>
+                                  {confirmed?.student_id === det.matched_student.student_id && (
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleClearDetectionChoice(det.detection_id, true);
+                                      }}
+                                    >
+                                      Leave Unclassified
+                                    </Button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>

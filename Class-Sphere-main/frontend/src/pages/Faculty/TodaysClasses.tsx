@@ -82,7 +82,7 @@ export const TodaysClasses: React.FC = () => {
         }
       />
 
-      <div className="flex items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-fit">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-1 rounded-xl bg-surface-deep border border-glass-border w-full sm:w-fit max-w-full">
         <button
           type="button"
           onClick={() => setActiveTab('today')}
@@ -309,11 +309,19 @@ export const TodaysClasses: React.FC = () => {
                   <span className="text-xs text-text-muted">
                     {item.attendance_taken ? 'Roster already verified for this session' : 'Roster awaiting attendance capture'}
                   </span>
-                  <div className="flex items-center gap-2">
-                    <Button variant="ghost" size="sm" onClick={() => navigate('/faculty/class-log')}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => navigate(`/faculty/class-log?sessionId=${encodeURIComponent(item.session_id ?? item.id)}`)}
+                    >
                       Class log
                     </Button>
-                    <Button variant="secondary" size="sm" onClick={() => navigate('/faculty/activity')}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => navigate(`/faculty/activity?sessionId=${encodeURIComponent(item.session_id ?? item.id)}`)}
+                    >
                       Activity
                     </Button>
                     {!item.attendance_taken && item.status !== 'COMPLETED' && item.status !== 'CANCELLED' ? (

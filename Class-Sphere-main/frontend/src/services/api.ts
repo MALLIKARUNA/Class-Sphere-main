@@ -260,7 +260,7 @@ api.interceptors.response.use(
 /* ------------------------------------------------------------------------- */
 
 export type AttendanceStatus = 'PRESENT' | 'LATE' | 'UNVERIFIED' | 'ABSENT';
-export type AttendanceRisk = 'ON_TRACK' | 'AT_RISK' | 'CRITICAL';
+export type AttendanceRisk = 'ON_TRACK' | 'AT_RISK' | 'CRITICAL' | 'NO_DATA';
 
 export interface ScheduleItem {
   id: string;
@@ -276,6 +276,7 @@ export interface ScheduleItem {
   session_date: string;
   status: 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
   attendance_taken: boolean;
+  is_finalized?: boolean;
   present_count: number;
   late_count: number;
   unverified_count: number;

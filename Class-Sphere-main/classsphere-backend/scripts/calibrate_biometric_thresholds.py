@@ -34,7 +34,13 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+from app.core.config import settings
 from app.services.biometric_pipeline import biometric_pipeline
+from app.services.classroom_identification_service import (
+    _zero_array,
+    classroom_identification_service,
+)
+from app.services.yolo_face_detector import YoloFaceDetector, yolo_face_detector
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
@@ -156,7 +162,60 @@ def compute_cosine_similarity_metrics(
     }
 
 
-def _collect_embeddings_by_identity(folder: str) -> Tuple[Dict[str, List[np.ndarray]], List[str]]:
+def extract_classroom_probe_embedding(image_bytes: bytes) -> np.ndarray:
+    """
+    Extract a 512-D L2-normalized ArcFace embedding using the exact Phase 3B classroom path:
+    YOLO face detection -> padded ROI alignment -> classroom YuNet landmarks -> ArcFace embedding.
+    """
+    bgr_image: Optional[np.ndarray] = None
+    letterbox_tensor: Optional[np.ndarray] = None
+    try:
+        ort_session, input_name, output_name = yolo_face_detector._ensure_session()
+        yunet, embedder = classroom_identification_service._ensure_recognition_models()
+
+        bgr_image = YoloFaceDetector.decode_and_validate_image(image_bytes)
+        orig_h, orig_w = bgr_image.shape[:2]
+
+        letterbox_tensor, meta = YoloFaceDetector.preprocess_letterbox(
+            bgr_image, input_size=settings.YOLO_FACE_INPUT_SIZE
+        )
+        raw_outputs = ort_session.run([output_name], {input_name: letterbox_tensor})
+        raw_boxes = YoloFaceDetector.postprocess_detections(
+            raw_output=raw_outputs[0],
+            meta=meta,
+            orig_width=orig_w,
+            orig_height=orig_h,
+            conf_threshold=settings.YOLO_FACE_CONF_THRESHOLD,
+            iou_threshold=settings.YOLO_FACE_IOU_THRESHOLD,
+        )
+        if not raw_boxes:
+            raise ValueError("NO_YOLO_FACE_DETECTED")
+
+        raw_boxes.sort(key=lambda b: (-b[4], b[0], b[1], b[2], b[3]))
+        failure_reasons: List[str] = []
+        for x, y, w, h, _conf in raw_boxes:
+            res = classroom_identification_service._align_and_embed_yolo_face(
+                bgr_image=bgr_image,
+                bbox=(x, y, w, h),
+                yunet=yunet,
+                embedder=embedder,
+            )
+            if res.alignment_status == "ALIGNED" and res.embedding is not None:
+                return res.embedding
+            failure_reasons.append(res.alignment_status)
+
+        raise ValueError(f"CLASSROOM_PROBE_UNALIGNED ({', '.join(failure_reasons)})")
+    finally:
+        _zero_array(letterbox_tensor)
+        _zero_array(bgr_image)
+        del letterbox_tensor, bgr_image
+
+
+def _collect_embeddings_by_identity(
+    folder: str,
+    *,
+    extractor_mode: str = "portrait",
+) -> Tuple[Dict[str, List[np.ndarray]], List[str]]:
     by_id: Dict[str, List[np.ndarray]] = {}
     errors: List[str] = []
     if not os.path.isdir(folder):
@@ -173,19 +232,34 @@ def _collect_embeddings_by_identity(folder: str) -> Tuple[Dict[str, List[np.ndar
             fpath = os.path.join(sub, fname)
             try:
                 with open(fpath, "rb") as fh:
-                    extraction = biometric_pipeline.extract_embedding(fh.read())
-                by_id.setdefault(entry, []).append(extraction.embedding)
+                    raw_bytes = fh.read()
+                if extractor_mode == "classroom":
+                    vec = extract_classroom_probe_embedding(raw_bytes)
+                else:
+                    vec = biometric_pipeline.extract_embedding(raw_bytes).embedding
+                by_id.setdefault(entry, []).append(vec)
             except Exception as exc:
                 errors.append(f"{fpath}: {exc}")
     return by_id, errors
 
 
-def run_dataset_calibration(dataset_dir: str) -> Dict[str, object]:
+def run_dataset_calibration(
+    dataset_dir: str,
+    *,
+    probe_mode: str = "classroom",
+) -> Dict[str, object]:
+    if probe_mode not in {"classroom", "portrait"}:
+        raise ValueError("probe_mode must be 'classroom' or 'portrait'.")
+
     enrolled_dir = os.path.join(dataset_dir, "enrolled")
     probes_dir = os.path.join(dataset_dir, "probes")
 
-    enrolled_raw, enrolled_errors = _collect_embeddings_by_identity(enrolled_dir)
-    probes_raw, probe_errors = _collect_embeddings_by_identity(probes_dir)
+    enrolled_raw, enrolled_errors = _collect_embeddings_by_identity(
+        enrolled_dir, extractor_mode="portrait"
+    )
+    probes_raw, probe_errors = _collect_embeddings_by_identity(
+        probes_dir, extractor_mode=probe_mode
+    )
 
     gallery: Dict[str, np.ndarray] = {}
     for ident, vecs in enrolled_raw.items():
@@ -201,6 +275,7 @@ def run_dataset_calibration(dataset_dir: str) -> Dict[str, object]:
     ]
 
     report = compute_cosine_similarity_metrics(gallery, probe_samples)
+    report["probe_mode"] = probe_mode
     report["extraction_errors"] = enrolled_errors + probe_errors
     return report
 
@@ -208,9 +283,15 @@ def run_dataset_calibration(dataset_dir: str) -> Dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="ClassSphere Offline Biometric Threshold Calibration Harness")
     parser.add_argument("--dataset-dir", required=True, help="Root folder containing enrolled/ and probes/ subdirectories")
+    parser.add_argument(
+        "--probe-mode",
+        choices=("classroom", "portrait"),
+        default="classroom",
+        help="Probe extraction pipeline ('classroom' uses YOLO + classroom YuNet + ArcFace; 'portrait' uses Phase 1 extractor)",
+    )
     args = parser.parse_args()
 
-    result = run_dataset_calibration(args.dataset_dir)
+    result = run_dataset_calibration(args.dataset_dir, probe_mode=args.probe_mode)
     print(json.dumps(result, indent=2))
 
 

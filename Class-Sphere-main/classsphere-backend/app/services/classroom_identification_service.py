@@ -768,6 +768,7 @@ class ClassroomIdentificationService:
         session_id: str,
         image_bytes: bytes,
         content_type: Optional[str] = None,
+        ip_address: Optional[str] = None,
     ) -> ClassroomFaceIdentificationResponse:
         started_perf = time.perf_counter()
 
@@ -1016,13 +1017,59 @@ class ClassroomIdentificationService:
         calibration_status: CalibrationStatus = (
             "CALIBRATED" if settings.BIOMETRIC_THRESHOLDS_CALIBRATED else "PROVISIONAL_UNVALIDATED"
         )
-        note = (
-            "Phase 3B provisional identification: thresholds are uncalibrated for live classrooms; "
-            "all candidate matches require manual faculty review. No attendance records were modified."
-            if calibration_status == "PROVISIONAL_UNVALIDATED"
-            else "Phase 3B calibrated identification proposals for manual faculty review. "
-            "No attendance records were created or modified."
-        )
+        attendance_modified = False
+        auto_applied_count = 0
+        auto_applied_student_ids: List[UUID] = []
+
+        if settings.BIOMETRIC_IDENTIFICATION_ENABLED and settings.BIOMETRIC_THRESHOLDS_CALIBRATED:
+            from app.schemas.face_identification import BiometricApplyCandidateItem
+            from app.services.portal_service import apply_biometric_identifications
+
+            matched_payload = [
+                BiometricApplyCandidateItem(
+                    student_id=det.matched_student.student_id,
+                    detection_id=det.detection_id,
+                    outcome="MATCHED",
+                    confidence_score=det.matched_student.similarity_score,
+                    selected_manually=False,
+                )
+                for det in detections
+                if det.outcome == "MATCHED" and det.matched_student is not None
+            ]
+            if matched_payload:
+                applied = await apply_biometric_identifications(
+                    session,
+                    current_user,
+                    str(sess_row["class_session_id"]),
+                    matched_payload,
+                    ip_address=ip_address,
+                )
+                auto_applied_count = int(applied["applied_count"])
+                attendance_modified = auto_applied_count > 0
+                auto_applied_student_ids = [r["student_id"] for r in applied["results"]]
+
+        if calibration_status == "PROVISIONAL_UNVALIDATED":
+            note = (
+                "Phase 3B provisional identification: thresholds are uncalibrated for live classrooms; "
+                "all candidate matches require manual faculty review. No attendance records were modified."
+            )
+        elif auto_applied_count > 0:
+            note = (
+                f"Phase 3B calibrated identification automatically marked {auto_applied_count} confidently "
+                "matched student(s) PRESENT (BIOMETRIC_MATCH_CONFIRMED). Uncertain, unknown, and undetected "
+                "students remain UNVERIFIED and are never auto-marked ABSENT."
+            )
+        elif matched_count > 0:
+            note = (
+                f"Phase 3B calibrated identification verified {matched_count} matched student(s) already "
+                "marked PRESENT without duplicate writes. Uncertain, unknown, and undetected students remain "
+                "UNVERIFIED and are never auto-marked ABSENT."
+            )
+        else:
+            note = (
+                "Phase 3B calibrated identification: no confident matches above calibrated thresholds. "
+                "Uncertain, unknown, and undetected students remain UNVERIFIED and are never auto-marked ABSENT."
+            )
 
         elapsed_ms = round((time.perf_counter() - started_perf) * 1000.0, 2)
 
@@ -1034,7 +1081,9 @@ class ClassroomIdentificationService:
             session_status=sess_row["session_status"],
             identification_enabled=True,
             calibration_status=calibration_status,
-            attendance_modified=False,
+            attendance_modified=attendance_modified,
+            auto_applied_count=auto_applied_count,
+            auto_applied_student_ids=auto_applied_student_ids,
             detector_model=settings.YOLO_FACE_MODEL_NAME,
             alignment_model="yunet-2023mar-onnx",
             recognition_model=settings.ARCFACE_MODEL_NAME,

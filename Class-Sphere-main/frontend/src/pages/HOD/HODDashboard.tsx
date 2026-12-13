@@ -22,7 +22,7 @@ import { ErrorState } from '../../components/ui/ErrorState';
 import { EmptyState } from '../../components/ui/EmptyState';
 
 const riskVariant = (status: string): StatusVariant =>
-  status === 'ON_TRACK' ? 'present' : status === 'AT_RISK' ? 'late' : 'absent';
+  status === 'ON_TRACK' ? 'present' : status === 'AT_RISK' ? 'late' : status === 'NO_DATA' ? 'neutral' : 'absent';
 
 export const HODDashboard: React.FC = () => {
   const { user } = useAuth();
@@ -85,7 +85,7 @@ export const HODDashboard: React.FC = () => {
           },
           {
             icon: <CalendarClock className="w-5 h-5" />,
-            tone: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/20',
+            tone: 'text-indigo-700 bg-indigo-500/10 border-indigo-500/30',
             label: 'Attendance today',
             value: `${kpis.today_attendance_percentage.toFixed(1)}%`,
             note: `${kpis.sessions_today} sessions today`,

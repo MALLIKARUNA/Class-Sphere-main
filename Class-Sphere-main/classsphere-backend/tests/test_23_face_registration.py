@@ -17,6 +17,7 @@ from app.services.biometric_pipeline import (
     BiometricPipeline,
     BiometricValidationError,
     DetectedFace,
+    OpenCVYuNetDetector,
 )
 from app.services.face_registration_service import FaceRegistrationService
 from app.core.config import BASE_DIR, settings
@@ -329,3 +330,134 @@ async def test_face_registration_lifecycle_rls_and_non_exposure(
             (stu1["student_id"],),
         )
         assert [r["action"] for r in cur.fetchall()] == ["CONSENT_AND_REGISTER", "DELETE_BIOMETRIC_DATA"]
+
+
+def test_yunet_high_res_downscale_rescaling_and_original_warp(monkeypatch):
+    """
+    Verify OpenCVYuNetDetector:
+    - Keeps <=640px inputs unresized
+    - Resizes >640px inputs (e.g. 1200x1600 -> 480x640) preserving aspect ratio
+    - Accurately rescales bbox & all 5 landmarks back to original coordinates
+    - Preserves original-resolution BGR image for validate_and_align_face & ArcFace embedding
+    """
+    yunet_path = f"{BASE_DIR}/{settings.BIOMETRIC_MODEL_DIR}/face_detection_yunet_2023mar.onnx"
+    arcface_path = f"{BASE_DIR}/{settings.ARCFACE_MODEL_PATH}"
+
+    with pytest.raises(ValueError):
+        OpenCVYuNetDetector(yunet_path, max_detect_dim=0)
+
+    recorded: list[tuple[tuple[int, int], tuple[int, int]]] = []
+
+    class _FakeFaceDetectorYN:
+        def __init__(self, input_size, raw_rows):
+            self.input_size = input_size
+            self.raw_rows = raw_rows
+
+        def detect(self, img):
+            recorded.append((self.input_size, (img.shape[1], img.shape[0])))
+            return 1, self.raw_rows
+
+    def _fake_create(model, config, input_size, *_args):
+        w, h = input_size
+        if (w, h) == (480, 640):
+            # Face at scaled [120, 160, 160, 200] -> original [300, 400, 400, 500]
+            rows = np.array(
+                [[120.0, 160.0, 160.0, 200.0, 170.0, 220.0, 230.0, 220.0, 200.0, 260.0, 180.0, 300.0, 220.0, 300.0, 0.94]],
+                dtype=np.float32,
+            )
+        else:
+            rows = np.array(
+                [[100.0, 120.0, 120.0, 150.0, 130.0, 160.0, 180.0, 160.0, 155.0, 190.0, 140.0, 220.0, 170.0, 220.0, 0.91]],
+                dtype=np.float32,
+            )
+        return _FakeFaceDetectorYN(input_size, rows)
+
+    monkeypatch.setattr(cv2.FaceDetectorYN, "create", staticmethod(_fake_create))
+
+    detector = OpenCVYuNetDetector(yunet_path, score_threshold=0.65, max_detect_dim=640)
+
+    # 1. <= 640px (413x531) stays unresized
+    small_bgr = np.full((531, 413, 3), 130, dtype=np.uint8)
+    small_faces = detector.detect(small_bgr)
+    assert len(small_faces) == 1
+    assert recorded[-1] == ((413, 531), (413, 531))
+    assert small_faces[0].bbox == (100, 120, 120, 150)
+
+    # 2. > 640px (1200x1600) downscales to (480, 640) and rescales by 2.5x accurately
+    large_bgr = np.full((1600, 1200, 3), 140, dtype=np.uint8)
+    # Add textured region inside [300:700, 400:900] so Laplacian sharpness >= 18 on original crop
+    cv2.rectangle(large_bgr, (340, 440), (660, 860), (175, 165, 155), -1)
+    cv2.circle(large_bgr, (425, 550), 24, (35, 35, 35), -1)
+    cv2.circle(large_bgr, (575, 550), 24, (35, 35, 35), -1)
+    cv2.line(large_bgr, (500, 560), (500, 670), (60, 60, 60), 6)
+    cv2.ellipse(large_bgr, (500, 750), (60, 20), 0, 0, 180, (50, 50, 50), 6)
+
+    large_faces = detector.detect(large_bgr)
+    assert len(large_faces) == 1
+    assert recorded[-1] == ((480, 640), (480, 640))
+    assert large_faces[0].bbox == (300, 400, 400, 500)
+    expected_lm = np.array(
+        [[425.0, 550.0], [575.0, 550.0], [500.0, 650.0], [450.0, 750.0], [550.0, 750.0]],
+        dtype=np.float32,
+    )
+    assert np.allclose(large_faces[0].landmarks_5pt, expected_lm, atol=1e-3)
+
+    # 3. Full BiometricPipeline.extract_embedding preserves original 1200x1600 image for alignment & ArcFace
+    seen_shapes: list[tuple[int, int, int]] = []
+    orig_validate = BiometricPipeline.validate_and_align_face
+
+    def _spy_validate(bgr, faces):
+        seen_shapes.append(bgr.shape)
+        return orig_validate(bgr, faces)
+
+    monkeypatch.setattr(BiometricPipeline, "validate_and_align_face", staticmethod(_spy_validate))
+
+    ok, jpg_buf = cv2.imencode(".jpg", large_bgr)
+    assert ok
+    pipeline = BiometricPipeline(
+        detector=detector,
+        embedder=ArcFaceEmbedder(arcface_path, settings.ARCFACE_MODEL_NAME),
+    )
+    res = pipeline.extract_embedding(jpg_buf.tobytes())
+    assert seen_shapes == [(1600, 1200, 3)]
+    assert res.embedding.shape == (512,)
+    assert abs(float(np.linalg.norm(res.embedding)) - 1.0) < 1e-4
+    assert 0.0 < res.quality_score <= 1.0
+
+
+def test_high_res_portrait_sharpness_scale_normalization_rejects_blur():
+    """
+    Verify scale-normalized sharpness validation:
+    - Crisp high-resolution close-up (>224px face crop) passes >= 18.0 without false blur error
+    - Genuinely blurred high-resolution close-ups still fail with IMAGE_TOO_BLURRY
+    """
+    base = np.full((320, 320, 3), (130, 140, 150), dtype=np.uint8)
+    cv2.rectangle(base, (80, 70), (240, 250), (170, 160, 155), -1)
+    cv2.circle(base, (130, 140), 12, (40, 40, 40), -1)
+    cv2.circle(base, (190, 140), 12, (40, 40, 40), -1)
+    cv2.line(base, (160, 145), (160, 185), (70, 70, 70), 3)
+    cv2.ellipse(base, (160, 210), (26, 10), 0, 0, 180, (55, 55, 55), 3)
+
+    high_res = cv2.resize(base, (1200, 1200), interpolation=cv2.INTER_CUBIC)
+    scale = 1200.0 / 320.0
+    lm = np.array(
+        [[130.0, 140.0], [190.0, 140.0], [160.0, 165.0], [138.0, 210.0], [182.0, 210.0]],
+        dtype=np.float32,
+    ) * scale
+    faces = [
+        DetectedFace(
+            bbox=(int(80 * scale), int(70 * scale), int(160 * scale), int(180 * scale)),
+            confidence=0.95,
+            landmarks_5pt=lm,
+        )
+    ]
+
+    aligned, quality = BiometricPipeline.validate_and_align_face(high_res, faces)
+    assert aligned.shape == (112, 112, 3)
+    assert quality > 0.5
+
+    for sigma in (3.5, 5.0):
+        blurred = cv2.GaussianBlur(high_res, (0, 0), sigmaX=sigma)
+        with pytest.raises(BiometricValidationError) as exc_info:
+            BiometricPipeline.validate_and_align_face(blurred, faces)
+        assert exc_info.value.code == "IMAGE_TOO_BLURRY"

@@ -18,9 +18,12 @@ export const FacultySOS: React.FC = () => {
   const [pending, setPending] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const incidents = [...(data?.alerts ?? []), ...(data?.incidents ?? [])].filter(
-    (item, index, all) => all.findIndex((other) => other.id === item.id) === index
-  );
+  const incidents = [...(data?.alerts ?? []), ...(data?.incidents ?? [])]
+    .filter(
+      (item, index, all) =>
+        all.findIndex((other) => other.source === item.source && other.id === item.id) === index
+    )
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
   const isClosedStatus = (status: string) => status === 'RESOLVED' || status === 'CAMPUS_RESOLVED';
   const current = selected ?? incidents.find((item) => !isClosedStatus(item.status)) ?? incidents[0] ?? null;
 
@@ -71,8 +74,8 @@ export const FacultySOS: React.FC = () => {
           <div>
             <h4 className="font-bold text-text-primary uppercase tracking-wide">Verify → recover → escalate</h4>
             <p className="text-[11px] text-text-secondary mt-0.5 leading-relaxed">
-              Acknowledge the signal once you have eyes on the student, resolve it when they have recovered, or
-              escalate to your department head. The student terminal shows the recorded incident, not this state.
+              Acknowledge the distress signal when responding, or escalate it to your department head. Final SOS
+              resolution (`CAMPUS_RESOLVED`) and external dispatch handoff are restricted to HOD and Admin governance.
             </p>
           </div>
         </div>
@@ -186,13 +189,20 @@ export const FacultySOS: React.FC = () => {
                 )}
                 {!isClosedStatus(current.status) && (
                   <>
-                    <Button variant="primary" size="sm" onClick={() => act('resolve')} disabled={!!pending} leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}>
-                      {pending === 'resolve' ? 'Resolving…' : 'Student recovered'}
-                    </Button>
-                    {(current.status === 'REPORTED' || current.status === 'ACKNOWLEDGED') && (
+                    {current.source === 'ALERT' && (
+                      <Button variant="primary" size="sm" onClick={() => act('resolve')} disabled={!!pending} leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}>
+                        {pending === 'resolve' ? 'Resolving…' : 'Resolve alert'}
+                      </Button>
+                    )}
+                    {current.source === 'SOS' && (current.status === 'REPORTED' || current.status === 'ACKNOWLEDGED') && (
                       <Button variant="danger" size="sm" onClick={() => act('escalate')} disabled={!!pending} leftIcon={<Building className="w-3.5 h-3.5" />}>
                         {pending === 'escalate' ? 'Escalating…' : 'Escalate to HOD'}
                       </Button>
+                    )}
+                    {current.source === 'SOS' && (
+                      <span className="text-[11px] font-mono text-text-muted">
+                        HOD / Campus Governance closes SOS signals (CAMPUS_RESOLVED / external handoff).
+                      </span>
                     )}
                   </>
                 )}

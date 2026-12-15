@@ -1,9 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
-import { Menu, X, LogOut, ChevronRight, User, ShieldAlert, Sparkles } from 'lucide-react';
+import { Menu, X, LogOut, ChevronRight, Briefcase } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useNav } from '../../context/NavContext';
 import { RoleBadge } from '../ui/RoleBadge';
+import { facultyApi, FacultyProfileDetailResponse } from '../../services/api';
+import { FacultyProfileModal } from './FacultyProfileModal';
 import clsx from 'clsx';
 
 export const MobileTopNav: React.FC = () => {
@@ -11,6 +13,25 @@ export const MobileTopNav: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { isMobileMenuOpen, toggleMobileMenu, closeMobileMenu } = useNav();
+  const [showFacultyProfile, setShowFacultyProfile] = useState(false);
+  const [facultyProfile, setFacultyProfile] = useState<FacultyProfileDetailResponse | null>(null);
+  const [loadingFacultyProfile, setLoadingFacultyProfile] = useState(false);
+
+  const openFacultyProfile = async () => {
+    closeMobileMenu();
+    setShowFacultyProfile(true);
+    if (!facultyProfile) {
+      try {
+        setLoadingFacultyProfile(true);
+        const data = await facultyApi.getProfile();
+        setFacultyProfile(data);
+      } catch {
+        // Fallback displays name and email
+      } finally {
+        setLoadingFacultyProfile(false);
+      }
+    }
+  };
 
   // Close sheet on route change (skip initial mount to support preview URL param)
   const initialMount = React.useRef(true);
@@ -166,6 +187,16 @@ export const MobileTopNav: React.FC = () => {
             <p className="text-[11px] font-mono text-text-muted mt-1">
               ID: {user?.institutional_id}
             </p>
+            {role === 'FACULTY' && (
+              <button
+                type="button"
+                onClick={openFacultyProfile}
+                className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-surface-raised border border-glass-border text-text-primary hover:bg-surface-deep transition-colors focus-ring"
+              >
+                <Briefcase className="w-3.5 h-3.5 text-teal" />
+                <span>View Faculty Profile</span>
+              </button>
+            )}
           </div>
 
           {/* Navigation Links List */}
@@ -206,6 +237,15 @@ export const MobileTopNav: React.FC = () => {
           </div>
         </div>
       )}
+
+      <FacultyProfileModal
+        open={showFacultyProfile && role === 'FACULTY'}
+        loading={loadingFacultyProfile}
+        profile={facultyProfile}
+        fallbackName={user?.full_name}
+        fallbackEmail={user?.email}
+        onClose={() => setShowFacultyProfile(false)}
+      />
     </div>
   );
 };

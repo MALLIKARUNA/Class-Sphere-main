@@ -243,12 +243,16 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
   };
 
   const handleRunDetection = async () => {
+    if (!sessionId || !sessionLiveAndUnfinalized) {
+      setErrorMessage('Face detection is available only during your active, unfinalized attendance session.');
+      return;
+    }
     setErrorMessage(null);
     setIsDetecting(true);
     setActiveDetectionId(null);
     try {
       const blob = await getCurrentImageBlob();
-      const response = await facultyApi.detectClassroomFaces(blob, confidenceThreshold, 0.45);
+      const response = await facultyApi.detectClassroomFaces(blob, confidenceThreshold, 0.45, sessionId);
       setResult(response);
       if (response.detections.length > 0) {
         setActiveDetectionId(response.detections[0].detection_id);
@@ -375,15 +379,20 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
       confirmedStudentOwners.set(item.student_id, detId);
     }
   }
+  const presentRosterIds = new Set(
+    rosterRecords.filter((rec) => rec.status === 'PRESENT').map((rec) => rec.student_id)
+  );
 
   const handleApplyToRoster = async () => {
-    if (!sessionId || confirmedEntries.length === 0) return;
+    if (!sessionId || isFinalized || confirmedEntries.length === 0) return;
     setApplyError(null);
     setApplyResult(null);
     setIsApplying(true);
     try {
       const res = await attendanceApi.applyIdentifications(sessionId, confirmedEntries);
       setApplyResult(res);
+      setConfirmedByDetId({});
+      setIgnoredByDetId({});
       onRosterApplied?.();
     } catch (err: any) {
       const serverMsg =
@@ -399,6 +408,11 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
 
   const sessionLiveAndUnfinalized = Boolean(sessionId) && sessionStatus === 'IN_PROGRESS' && !isFinalized;
   const hasPhoto = Boolean(selectedFile || capturedDataUrl);
+  const canRunDetection =
+    hasPhoto &&
+    !isDetecting &&
+    !isIdentifying &&
+    sessionLiveAndUnfinalized;
   const canRunIdentification =
     hasPhoto &&
     !isDetecting &&
@@ -582,7 +596,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
             size="sm"
             leftIcon={<ScanFace className="w-4 h-4" />}
             isLoading={isDetecting}
-            disabled={!hasPhoto || isDetecting || isIdentifying}
+            disabled={!canRunDetection}
             onClick={handleRunDetection}
           >
             {isDetecting ? 'Detecting Faces...' : 'Detect Faces (Phase 2)'}
@@ -600,16 +614,15 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
         </div>
       </div>
 
-      {/* Inline Eligibility Hint when Identification Disabled */}
-      {hasPhoto && !canRunIdentification && !isIdentifying && (
+      {/* Inline Eligibility Hints */}
+      {!sessionLiveAndUnfinalized && (
+        <p className="text-[11px] text-amber-800">
+          Face detection is available only during your active, unfinalized attendance session.
+        </p>
+      )}
+      {hasPhoto && sessionLiveAndUnfinalized && !canRunIdentification && !isIdentifying && !idStatus?.identification_enabled && (
         <p className="text-[11px] text-text-muted">
-          {!idStatus?.identification_enabled
-            ? 'Identify button is locked while BIOMETRIC_IDENTIFICATION_ENABLED=false on the server.'
-            : !sessionId
-            ? 'Select a class session above to identify students.'
-            : !sessionLiveAndUnfinalized
-            ? 'Phase 3B identification requires an active, unfinalized IN_PROGRESS class session.'
-            : ''}
+          Identify button is locked while BIOMETRIC_IDENTIFICATION_ENABLED=false on the server.
         </p>
       )}
 
@@ -874,7 +887,12 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                               )}
                             </div>
                             <p className="text-[11px] text-text-muted">
-                              Reason: <span className="font-mono text-text-secondary">{det.reason_code}</span>
+                              {det.outcome === 'MATCHED'
+                                ? 'Verified match · '
+                                : det.outcome === 'UNCERTAIN'
+                                ? 'Provisional / needs review (stays UNVERIFIED unless confirmed) · '
+                                : 'Unclassified face (stays UNVERIFIED, never auto-ABSENT) · '}
+                              <span className="font-mono text-text-secondary">{det.reason_code}</span>
                             </p>
                           </div>
                         </div>
@@ -909,15 +927,19 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                                       e.stopPropagation();
                                       const ms = det.matched_student!;
                                       const owner = confirmedStudentOwners.get(ms.student_id);
-                                      if (owner && owner !== det.detection_id) return;
+                                      if (isFinalized || presentRosterIds.has(ms.student_id) || (owner && owner !== det.detection_id)) return;
                                       handleSelectCandidate(det, ms.student_id, ms.similarity_score, false);
                                     }}
                                     disabled={
-                                      Boolean(confirmedStudentOwners.get(det.matched_student.student_id)) &&
-                                      confirmedStudentOwners.get(det.matched_student.student_id) !== det.detection_id
+                                      isFinalized ||
+                                      presentRosterIds.has(det.matched_student.student_id) ||
+                                      (Boolean(confirmedStudentOwners.get(det.matched_student.student_id)) &&
+                                        confirmedStudentOwners.get(det.matched_student.student_id) !== det.detection_id)
                                     }
                                   >
-                                    {confirmed?.student_id === det.matched_student.student_id
+                                    {presentRosterIds.has(det.matched_student.student_id)
+                                      ? 'Already PRESENT ✓'
+                                      : confirmed?.student_id === det.matched_student.student_id
                                       ? 'Confirmed PRESENT ✓'
                                       : 'Confirm Match (PRESENT)'}
                                   </Button>
@@ -948,13 +970,15 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                               const picked = confirmed?.student_id === cand.student_id;
                               const otherOwner = confirmedStudentOwners.get(cand.student_id);
                               const takenElsewhere = Boolean(otherOwner && otherOwner !== det.detection_id);
+                              const alreadyPresent = presentRosterIds.has(cand.student_id);
                               return (
                                 <button
                                   key={cand.student_id}
                                   type="button"
-                                  disabled={takenElsewhere}
+                                  disabled={isFinalized || takenElsewhere || alreadyPresent}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (isFinalized || alreadyPresent) return;
                                     if (picked) {
                                       handleClearDetectionChoice(det.detection_id, true);
                                     } else {
@@ -974,7 +998,11 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                                 >
                                   <span className="truncate">
                                     {cand.full_name} ({cand.roll_number})
-                                    {takenElsewhere ? ` · picked on ${otherOwner}` : ''}
+                                    {alreadyPresent
+                                      ? ' · Already PRESENT'
+                                      : takenElsewhere
+                                      ? ` · picked on ${otherOwner}`
+                                      : ''}
                                   </span>
                                   <span className="font-mono ml-2 shrink-0">
                                     {(cand.similarity_score * 100).toFixed(1)}%
@@ -996,6 +1024,7 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                                 <select
                                   aria-label={`Assign roster student for ${det.detection_id}`}
                                   value={confirmed?.student_id ?? ''}
+                                  disabled={isFinalized}
                                   onChange={(e) => {
                                     const sid = e.target.value;
                                     if (!sid) {
@@ -1004,14 +1033,15 @@ export const ClassroomFaceDetectionPanel: React.FC<ClassroomFaceDetectionPanelPr
                                       handleSelectCandidate(det, sid, null, true);
                                     }
                                   }}
-                                  className="flex-1 h-8 bg-surface-deep text-text-primary text-[11px] rounded-lg border border-input-border px-2 focus-ring"
+                                  className="flex-1 h-8 bg-surface-deep text-text-primary text-[11px] rounded-lg border border-input-border px-2 focus-ring disabled:opacity-50"
                                 >
                                   <option value="">Leave Unclassified (do not mark ABSENT)</option>
                                   {rosterRecords.map((rec) => {
                                     const otherOwner = confirmedStudentOwners.get(rec.student_id);
                                     const taken = Boolean(otherOwner && otherOwner !== det.detection_id);
+                                    const alreadyPresent = rec.status === 'PRESENT';
                                     return (
-                                      <option key={rec.student_id} value={rec.student_id} disabled={taken}>
+                                      <option key={rec.student_id} value={rec.student_id} disabled={taken || alreadyPresent}>
                                         {rec.roll_number} · {rec.student_name} ({rec.status})
                                       </option>
                                     );

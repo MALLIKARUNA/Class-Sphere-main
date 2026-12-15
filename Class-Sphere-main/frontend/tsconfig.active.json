@@ -8,6 +8,7 @@
     "src/services/**/*",
     "src/utils/**/*",
     "src/components/camera/**/*",
+    "src/components/faculty/**/*",
     "src/components/Layout/**/*",
     "src/components/ui/**/*",
     "src/pages/Admin/**/*",

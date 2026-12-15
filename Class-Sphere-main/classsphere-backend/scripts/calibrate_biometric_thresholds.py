@@ -7,13 +7,34 @@ ArcFace (w600k_r50.onnx) pipeline.
 
 Usage::
 
-    python scripts/calibrate_biometric_thresholds.py --dataset-dir /path/to/labeled_faces
+    python scripts/calibrate_biometric_thresholds.py --dataset-dir /path/to/labeled_faces [--probe-mode classroom|portrait]
+    python scripts/calibrate_biometric_thresholds.py --dataset-dir /path/to/labeled_faces --group-annotations group_annotations.json
 
 Expected dataset layout::
 
     labeled_faces/
       enrolled/<student_key>/*.jpg|png|webp   # 1+ reference portraits per enrolled student
-      probes/<student_key>/*.jpg|png|webp     # 1+ test portraits per known student (optional 'unknown/' folder for impostors)
+      probes/<student_key>/*.jpg|png|webp     # 1+ single-face probes per known student (optional 'unknown/' folder for impostors)
+
+Optional ``--group-annotations`` JSON schema (for multi-face classroom group photographs)::
+
+    {
+      "photos": [
+        {
+          "image": "group_photos/room1.jpg",
+          "faces": [
+            { "student_key": "stu_01", "bbox": [120, 80, 96, 96] },
+            { "student_key": "stu_02", "point": [340, 130] },
+            { "student_key": "unknown", "bbox": [520, 90, 90, 90] }
+          ]
+        }
+      ]
+    }
+
+- ``image``: path to classroom photo (absolute, or relative to ``--dataset-dir`` or annotation file directory).
+- ``student_key``: must match an ``enrolled/<student_key>`` folder for known students, or an unenrolled label (e.g. ``"unknown"``) for impostors.
+- ``bbox``: ``[x, y, w, h]`` in original image pixels (matched by IoU >= 0.20; takes precedence if both ``bbox`` and ``point`` are supplied).
+- ``point``: ``[x, y]`` interior face pixel coordinate (matched to containing YOLO box closest to center).
 
 This script is strictly an offline diagnostic tool. It NEVER auto-modifies runtime
 configuration flags (`BIOMETRIC_THRESHOLDS_CALIBRATED` / `BIOMETRIC_IDENTIFICATION_ENABLED`)
@@ -37,8 +58,12 @@ if BACKEND_DIR not in sys.path:
 from app.core.config import settings
 from app.services.biometric_pipeline import biometric_pipeline
 from app.services.classroom_identification_service import (
+    AuthorizedGalleryStudent,
+    _compute_bbox_iou,
     _zero_array,
+    classify_assigned_faces,
     classroom_identification_service,
+    solve_rectangular_hungarian,
 )
 from app.services.yolo_face_detector import YoloFaceDetector, yolo_face_detector
 
@@ -101,11 +126,9 @@ def compute_cosine_similarity_metrics(
             sc = float(sims[idx])
             if g_key == true_key:
                 genuine_scores.append(sc)
-                other_best = max(
-                    (float(sims[j]) for j in range(len(keys)) if j != idx),
-                    default=-1.0,
-                )
-                genuine_margins.append(sc - other_best)
+                if len(keys) >= 2:
+                    other_best = max(float(sims[j]) for j in range(len(keys)) if j != idx)
+                    genuine_margins.append(sc - other_best)
             else:
                 impostor_scores.append(sc)
 
@@ -243,11 +266,271 @@ def _collect_embeddings_by_identity(
     return by_id, errors
 
 
+def _match_annotation_to_yolo_box(
+    annotation: Dict[str, object],
+    raw_boxes: Sequence[Tuple[int, int, int, int, float]],
+    used_indices: set[int],
+    *,
+    min_iou: float = 0.20,
+) -> Optional[int]:
+    """Match a labelled ground-truth bbox or interior point to an unused YOLO detection box."""
+    bbox = annotation.get("bbox")
+    point = annotation.get("point")
+
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        gt_box = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+        best_idx: Optional[int] = None
+        best_iou = -1.0
+        for idx, (x, y, w, h, _conf) in enumerate(raw_boxes):
+            if idx in used_indices:
+                continue
+            iou = _compute_bbox_iou((float(x), float(y), float(w), float(h)), gt_box)
+            if iou >= min_iou and iou > best_iou:
+                best_iou = iou
+                best_idx = idx
+        return best_idx
+
+    if isinstance(point, (list, tuple)) and len(point) == 2:
+        px, py = float(point[0]), float(point[1])
+        best_idx = None
+        best_dist = float("inf")
+        for idx, (x, y, w, h, _conf) in enumerate(raw_boxes):
+            if idx in used_indices:
+                continue
+            if x <= px <= x + w and y <= py <= y + h:
+                cx = x + w / 2.0
+                cy = y + h / 2.0
+                dist = (cx - px) ** 2 + (cy - py) ** 2
+                if dist < best_dist:
+                    best_dist = dist
+                    best_idx = idx
+        return best_idx
+
+    raise ValueError("Each face annotation must specify either 'bbox': [x,y,w,h] or 'point': [x,y].")
+
+
+def run_group_annotation_calibration(
+    dataset_dir: str,
+    group_annotations_path: str,
+) -> Dict[str, object]:
+    """
+    Evaluate enrolled portrait gallery against multi-face classroom group photographs using
+    YOLO detection -> padded ROI alignment -> classroom YuNet -> ArcFace + 1:1 Hungarian assignment.
+    """
+    enrolled_dir = os.path.join(dataset_dir, "enrolled")
+    enrolled_raw, enrolled_errors = _collect_embeddings_by_identity(
+        enrolled_dir, extractor_mode="portrait"
+    )
+
+    gallery: Dict[str, np.ndarray] = {}
+    for ident, vecs in enrolled_raw.items():
+        centroid = np.mean(np.stack(vecs, axis=0), axis=0)
+        norm = float(np.linalg.norm(centroid))
+        if norm > 1e-8:
+            gallery[ident] = (centroid / norm).astype(np.float32)
+
+    if not gallery:
+        raise ValueError("No valid enrolled student embeddings found in enrolled/ directory.")
+
+    ann_file = (
+        group_annotations_path
+        if os.path.isabs(group_annotations_path)
+        else os.path.join(dataset_dir, group_annotations_path)
+    )
+    with open(ann_file, "r", encoding="utf-8") as fh:
+        ann_payload = json.load(fh)
+
+    photos = ann_payload.get("photos")
+    if not isinstance(photos, list) or not photos:
+        raise ValueError("group_annotations JSON must define a non-empty 'photos' list.")
+
+    keys = sorted(gallery.keys())
+    gallery_students = [
+        AuthorizedGalleryStudent(
+            student_id=uuid_placeholder,
+            full_name=k,
+            roll_number=k,
+            enrollment_number=k,
+        )
+        for uuid_placeholder, k in ((_deterministic_key_uuid(k), k) for k in keys)
+    ]
+    g_mat = np.stack([gallery[k].astype(np.float64) for k in keys], axis=0)
+
+    ort_session, input_name, output_name = yolo_face_detector._ensure_session()
+    yunet, embedder = classroom_identification_service._ensure_recognition_models()
+
+    probe_samples: List[Tuple[str, np.ndarray]] = []
+    errors: List[str] = list(enrolled_errors)
+    total_annotated_faces = 0
+    missed_yolo_detections = 0
+    alignment_failures: Dict[str, int] = {}
+
+    hungarian_correct = 0
+    hungarian_misidentified = 0
+    hungarian_uncertain = 0
+    hungarian_unknown_rejected = 0
+    hungarian_unknown_uncertain = 0
+    hungarian_unknown_false_accept = 0
+    duplicate_assignments = 0
+
+    for photo in photos:
+        rel_img = str(photo["image"])
+        img_path = rel_img if os.path.isabs(rel_img) else os.path.join(dataset_dir, rel_img)
+        if not os.path.isfile(img_path):
+            alt_path = os.path.join(os.path.dirname(ann_file), rel_img)
+            if os.path.isfile(alt_path):
+                img_path = alt_path
+            else:
+                errors.append(f"{img_path}: File not found")
+                continue
+
+        bgr_image: Optional[np.ndarray] = None
+        letterbox_tensor: Optional[np.ndarray] = None
+        probe_mat: Optional[np.ndarray] = None
+        score_mat: Optional[np.ndarray] = None
+        photo_vectors: List[np.ndarray] = []
+        photo_truth_keys: List[str] = []
+
+        try:
+            with open(img_path, "rb") as img_fh:
+                bgr_image = YoloFaceDetector.decode_and_validate_image(img_fh.read())
+            orig_h, orig_w = bgr_image.shape[:2]
+            letterbox_tensor, meta = YoloFaceDetector.preprocess_letterbox(
+                bgr_image, input_size=settings.YOLO_FACE_INPUT_SIZE
+            )
+            raw_outputs = ort_session.run([output_name], {input_name: letterbox_tensor})
+            raw_boxes = YoloFaceDetector.postprocess_detections(
+                raw_output=raw_outputs[0],
+                meta=meta,
+                orig_width=orig_w,
+                orig_height=orig_h,
+                conf_threshold=settings.YOLO_FACE_CONF_THRESHOLD,
+                iou_threshold=settings.YOLO_FACE_IOU_THRESHOLD,
+            )
+            raw_boxes.sort(key=lambda b: (-b[4], b[0], b[1], b[2], b[3]))
+
+            used_yolo_indices: set[int] = set()
+            for face_ann in photo.get("faces", []):
+                total_annotated_faces += 1
+                student_key = str(face_ann["student_key"]).strip()
+                det_idx = _match_annotation_to_yolo_box(face_ann, raw_boxes, used_yolo_indices)
+                if det_idx is None:
+                    missed_yolo_detections += 1
+                    errors.append(f"{img_path} [{student_key}]: MISSED_YOLO_DETECTION")
+                    continue
+
+                used_yolo_indices.add(det_idx)
+                x, y, w, h, _conf = raw_boxes[det_idx]
+                res = classroom_identification_service._align_and_embed_yolo_face(
+                    bgr_image=bgr_image,
+                    bbox=(x, y, w, h),
+                    yunet=yunet,
+                    embedder=embedder,
+                )
+                if res.alignment_status != "ALIGNED" or res.embedding is None:
+                    alignment_failures[res.alignment_status] = alignment_failures.get(res.alignment_status, 0) + 1
+                    errors.append(f"{img_path} [{student_key}]: {res.alignment_status}")
+                    continue
+
+                probe_samples.append((student_key, res.embedding))
+                photo_vectors.append(res.embedding)
+                photo_truth_keys.append(student_key)
+
+            if photo_vectors:
+                probe_mat = np.stack([v.astype(np.float64) for v in photo_vectors], axis=0)
+                score_mat = np.clip(np.matmul(probe_mat, g_mat.T), -1.0, 1.0)
+                assignment = solve_rectangular_hungarian(score_mat, settings.BIOMETRIC_UNCERTAIN_THRESHOLD)
+                if len(set(assignment.values())) != len(assignment):
+                    duplicate_assignments += len(assignment) - len(set(assignment.values()))
+
+                cls_map = classify_assigned_faces(
+                    score_mat,
+                    gallery_students,
+                    match_threshold=settings.BIOMETRIC_MATCH_THRESHOLD,
+                    uncertain_threshold=settings.BIOMETRIC_UNCERTAIN_THRESHOLD,
+                    ambiguity_margin=settings.BIOMETRIC_AMBIGUITY_MARGIN,
+                    column_competition_margin=settings.BIOMETRIC_COLUMN_COMPETITION_MARGIN,
+                    thresholds_calibrated=True,  # Offline diagnostic evaluation of configured threshold boundaries
+                )
+                for pos, truth_key in enumerate(photo_truth_keys):
+                    cls_res = cls_map[pos]
+                    is_known = truth_key in gallery
+                    if cls_res.outcome == "MATCHED" and cls_res.matched_student is not None:
+                        pred_key = cls_res.matched_student.roll_number
+                        if is_known and pred_key == truth_key:
+                            hungarian_correct += 1
+                        elif is_known:
+                            hungarian_misidentified += 1
+                        else:
+                            hungarian_unknown_false_accept += 1
+                    elif cls_res.outcome == "UNCERTAIN":
+                        if is_known:
+                            hungarian_uncertain += 1
+                        else:
+                            hungarian_unknown_uncertain += 1
+                    else:
+                        if not is_known:
+                            hungarian_unknown_rejected += 1
+                        else:
+                            hungarian_uncertain += 1
+        except Exception as exc:
+            errors.append(f"{img_path}: {exc}")
+        finally:
+            _zero_array(score_mat)
+            _zero_array(probe_mat)
+            _zero_array(letterbox_tensor)
+            _zero_array(bgr_image)
+            del score_mat, probe_mat, letterbox_tensor, bgr_image
+
+    if probe_samples:
+        report = compute_cosine_similarity_metrics(gallery, probe_samples)
+    else:
+        report = {
+            "calibration_status": "UNVALIDATED_OFFLINE_REPORT",
+            "gallery_identities": len(keys),
+            "probe_count": 0,
+            "known_probes": 0,
+            "unknown_probes": 0,
+            "genuine_similarity_summary": {"count": 0, "min": None, "mean": None, "p10": None, "max": None},
+            "impostor_similarity_summary": {"count": 0, "min": None, "mean": None, "p95": None, "max": None},
+            "genuine_margin_p10": None,
+            "threshold_sweep": [],
+        }
+
+    report["probe_mode"] = "group_annotations"
+    report["group_photos_evaluated"] = len(photos)
+    report["total_annotated_faces"] = total_annotated_faces
+    report["missed_yolo_detections"] = missed_yolo_detections
+    report["alignment_failures"] = alignment_failures
+    report["aligned_probes_count"] = len(probe_samples)
+    report["hungarian_1to1_summary"] = {
+        "correct_matches": hungarian_correct,
+        "misidentifications": hungarian_misidentified,
+        "uncertain_or_missed_known": hungarian_uncertain,
+        "unknown_rejected": hungarian_unknown_rejected,
+        "unknown_uncertain": hungarian_unknown_uncertain,
+        "unknown_false_accepts": hungarian_unknown_false_accept,
+        "duplicate_student_assignments": duplicate_assignments,
+    }
+    report["extraction_errors"] = errors
+    return report
+
+
+def _deterministic_key_uuid(student_key: str):
+    import uuid
+
+    return uuid.uuid5(uuid.NAMESPACE_DNS, f"classsphere-calibration:{student_key}")
+
+
 def run_dataset_calibration(
     dataset_dir: str,
     *,
     probe_mode: str = "classroom",
+    group_annotations_path: Optional[str] = None,
 ) -> Dict[str, object]:
+    if group_annotations_path:
+        return run_group_annotation_calibration(dataset_dir, group_annotations_path)
+
     if probe_mode not in {"classroom", "portrait"}:
         raise ValueError("probe_mode must be 'classroom' or 'portrait'.")
 
@@ -282,16 +565,25 @@ def run_dataset_calibration(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ClassSphere Offline Biometric Threshold Calibration Harness")
-    parser.add_argument("--dataset-dir", required=True, help="Root folder containing enrolled/ and probes/ subdirectories")
+    parser.add_argument("--dataset-dir", required=True, help="Root folder containing enrolled/ and probes/ (or group photos)")
     parser.add_argument(
         "--probe-mode",
         choices=("classroom", "portrait"),
         default="classroom",
-        help="Probe extraction pipeline ('classroom' uses YOLO + classroom YuNet + ArcFace; 'portrait' uses Phase 1 extractor)",
+        help="Single-student probe extraction pipeline ('classroom' uses YOLO + classroom YuNet + ArcFace; 'portrait' uses Phase 1 extractor)",
+    )
+    parser.add_argument(
+        "--group-annotations",
+        default=None,
+        help="Optional JSON file mapping multi-face classroom photographs and annotated faces (bbox/point + student_key)",
     )
     args = parser.parse_args()
 
-    result = run_dataset_calibration(args.dataset_dir, probe_mode=args.probe_mode)
+    result = run_dataset_calibration(
+        args.dataset_dir,
+        probe_mode=args.probe_mode,
+        group_annotations_path=args.group_annotations,
+    )
     print(json.dumps(result, indent=2))
 
 

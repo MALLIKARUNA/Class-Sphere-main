@@ -8,6 +8,7 @@ import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorState } from '../../components/ui/ErrorState';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { FacultySessionSelector } from '../../components/faculty/FacultySessionSelector';
 import { facultyApi } from '../../services/api';
 import { useApiQuery } from '../../hooks/useApiQuery';
 
@@ -15,17 +16,26 @@ export const ClassLog: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { data: today } = useApiQuery(() => facultyApi.getTodayClasses(), []);
+  const { data: dashboard } = useApiQuery(() => facultyApi.getDashboard(), []);
   const [sessionId, setSessionId] = useState<string>(() => searchParams.get('sessionId') ?? '');
+
+  const todayClasses = today?.classes ?? [];
+  const todaySessionIds = new Set(todayClasses.map((c) => c.session_id ?? c.id));
+  const recentSessions = (dashboard?.attendance_trend ?? []).filter(
+    (item) => !todaySessionIds.has(item.session_id)
+  );
 
   useEffect(() => {
     const paramId = searchParams.get('sessionId');
     if (paramId && paramId !== sessionId) {
       setSessionId(paramId);
-    } else if (!sessionId && today?.classes.length) {
-      const live = today.classes.find((c) => c.status === 'IN_PROGRESS') ?? today.classes[0];
+    } else if (!sessionId && todayClasses.length > 0) {
+      const live = todayClasses.find((c) => c.status === 'IN_PROGRESS') ?? todayClasses[0];
       setSessionId(live.session_id ?? live.id);
+    } else if (!sessionId && today && todayClasses.length === 0 && recentSessions.length > 0) {
+      setSessionId(recentSessions[0].session_id);
     }
-  }, [today, sessionId, searchParams]);
+  }, [today, todayClasses, recentSessions, sessionId, searchParams]);
 
   const withSession = (path: string) =>
     sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
@@ -112,29 +122,16 @@ export const ClassLog: React.FC = () => {
       />
 
       <div className="max-w-3xl mx-auto space-y-6">
-        {today && today.classes.length > 1 && (
-          <div className="flex items-center gap-2">
-            <label className="text-xs text-text-secondary shrink-0" htmlFor="class-select">
-              Session
-            </label>
-            <select
-              id="class-select"
-              value={sessionId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setSessionId(nextId);
-                setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
-              }}
-              className="w-full h-10 bg-surface-deep text-text-primary text-xs rounded-xl border border-input-border px-3 focus-ring"
-            >
-              {today.classes.map((c) => (
-                <option key={c.id} value={c.session_id ?? c.id}>
-                  {c.scheduled_time} · {c.subject_code} · {c.section_name} · {c.status}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <FacultySessionSelector
+          id="class-select"
+          sessionId={sessionId}
+          todayClasses={todayClasses}
+          recentSessions={recentSessions}
+          onChange={(nextId) => {
+            setSessionId(nextId);
+            setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
+          }}
+        />
 
         {loading && <LoadingState label="Loading class timeline..." />}
         {!loading && error && <ErrorState message={error} onRetry={refetch} />}

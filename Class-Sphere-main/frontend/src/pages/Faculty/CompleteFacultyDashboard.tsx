@@ -16,6 +16,7 @@ export const CompleteFacultyDashboard: React.FC = () => {
   const { data, loading, error, refetch } = useApiQuery(() => facultyApi.getDashboard(), []);
   const classes = data?.classes ?? [];
   const inbox = data?.attendance_trend ?? [];
+  const recentTrend = [...inbox.slice(0, 4)].reverse();
 
   const totalEvents = classes.reduce((sum, item) => sum + item.activity_event_count, 0);
   const openAlerts = (data?.alerts ?? []).filter((alert) => alert.status !== 'RESOLVED').length;
@@ -150,7 +151,7 @@ export const CompleteFacultyDashboard: React.FC = () => {
                   </h3>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
-                  {inbox.slice(-4).map((item) => (
+                  {recentTrend.map((item) => (
                     <div key={item.session_id} className="p-3 rounded-xl bg-surface-raised border border-glass-border">
                       <span className="text-text-primary font-bold block">{item.subject_code}</span>
                       <span className="text-[10px] text-text-muted block">{item.session_date}</span>

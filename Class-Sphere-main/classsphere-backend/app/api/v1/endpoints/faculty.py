@@ -34,9 +34,31 @@ from app.schemas.face_identification import (
 from app.schemas.timetable import FacultyWeeklyTimetableResponse
 from app.services import dispute_service, portal_service, timetable_service
 from app.services.classroom_identification_service import classroom_identification_service
-from app.services.yolo_face_detector import yolo_face_detector
+from app.services.yolo_face_detector import FaceDetectionError, yolo_face_detector
 
 router = APIRouter(prefix="/faculty", tags=["Faculty Console"])
+
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+
+
+async def _read_bounded_upload(upload: UploadFile, max_bytes: int) -> bytes:
+    """Read an uploaded image incrementally and reject payloads exceeding max_bytes before full buffering."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            max_mb = max_bytes // (1024 * 1024)
+            raise FaceDetectionError(
+                f"Classroom image exceeds maximum allowed size of {max_mb} MB.",
+                code="IMAGE_TOO_LARGE",
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class OverrideRequest(BaseModel):
@@ -233,6 +255,22 @@ async def activity_summary(
     return await portal_service.session_activity_summary(session, user, session_id)
 
 
+@router.get("/profile", summary="Authenticated faculty profile and subject allocations")
+async def get_profile(
+    user: AuthenticatedUser = Depends(require_staff),
+    session: AsyncSession = Depends(get_authenticated_db_session),
+) -> Dict[str, Any]:
+    return await portal_service.get_faculty_profile(session, user)
+
+
+@router.get("/roster", summary="Read-only assigned class student rosters for the authenticated faculty member")
+async def get_assigned_roster(
+    user: AuthenticatedUser = Depends(require_staff),
+    session: AsyncSession = Depends(get_authenticated_db_session),
+) -> Dict[str, Any]:
+    return await portal_service.get_faculty_assigned_roster(session, user)
+
+
 @router.post(
     "/face-detection",
     response_model=ClassroomFaceDetectionResponse,
@@ -243,14 +281,18 @@ async def detect_classroom_faces(
     image: UploadFile = File(..., description="Classroom group photograph (JPEG, PNG, or WebP)"),
     confidence_threshold: float = Form(settings.YOLO_FACE_CONF_THRESHOLD, ge=0.1, le=0.95),
     iou_threshold: float = Form(settings.YOLO_FACE_IOU_THRESHOLD, ge=0.1, le=0.9),
-    _user: AuthenticatedUser = Depends(require_staff),
+    session_id: str = Form(..., description="Active, unfinalized IN_PROGRESS class session UUID"),
+    current_user: AuthenticatedUser = Depends(require_staff),
+    db_session: AsyncSession = Depends(get_authenticated_db_session),
 ) -> ClassroomFaceDetectionResponse:
     """
     Detects all visible faces in a classroom photograph using yolov8n-face-lindevs.onnx
-    and returns bounding boxes plus ephemeral OpenCV face crops without identifying students
-    or modifying attendance records.
+    strictly for an owned, active, unfinalized IN_PROGRESS class session and returns
+    bounding boxes plus ephemeral OpenCV face crops without identifying students or
+    modifying attendance records.
     """
-    image_bytes = await image.read()
+    await portal_service.authorize_active_face_detection_session(db_session, current_user, session_id)
+    image_bytes = await _read_bounded_upload(image, settings.CLASSROOM_MAX_IMAGE_BYTES)
     return await run_in_threadpool(
         yolo_face_detector.detect_classroom_faces,
         image_bytes,
@@ -309,7 +351,7 @@ async def identify_classroom_students(
     current_user: AuthenticatedUser = Depends(require_staff),
     session: AsyncSession = Depends(get_authenticated_db_session),
 ) -> ClassroomFaceIdentificationResponse:
-    image_bytes = await image.read()
+    image_bytes = await _read_bounded_upload(image, settings.CLASSROOM_MAX_IMAGE_BYTES)
     client_ip = request.client.host if request.client else None
     return await classroom_identification_service.identify_session_faces(
         session=session,

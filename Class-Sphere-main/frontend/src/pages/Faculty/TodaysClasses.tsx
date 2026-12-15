@@ -23,7 +23,7 @@ const DAYS: TimetableDayOfWeek[] = [
 
 export const TodaysClasses: React.FC = () => {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'today' | 'weekly'>('today');
+  const [activeTab, setActiveTab] = useState<'today' | 'weekly' | 'roster'>('today');
   const { data, loading, error, refetch } = useApiQuery(() => facultyApi.getTodayClasses(), []);
   const {
     data: weekly,
@@ -31,6 +31,12 @@ export const TodaysClasses: React.FC = () => {
     error: weeklyError,
     refetch: refetchWeekly,
   } = useApiQuery(() => facultyApi.getWeeklyTimetable(), []);
+  const {
+    data: rosterData,
+    loading: rosterLoading,
+    error: rosterError,
+    refetch: refetchRoster,
+  } = useApiQuery(() => facultyApi.getRoster(), [], { enabled: activeTab === 'roster' });
   const classes = data?.classes ?? [];
   const startableSlots = data?.startable_slots ?? [];
   const [startingKey, setStartingKey] = useState<string | null>(null);
@@ -107,7 +113,92 @@ export const TodaysClasses: React.FC = () => {
           <Calendar className="w-4 h-4" />
           <span>Weekly Published Timetable{weekly ? ` (${weekly.slot_count})` : ''}</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('roster')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium transition-colors focus-ring min-h-[36px] ${
+            activeTab === 'roster'
+              ? 'bg-teal text-white font-semibold shadow-sm'
+              : 'text-text-secondary hover:text-text-primary'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Class Rosters</span>
+        </button>
       </div>
+
+      {activeTab === 'roster' && (
+        <div className="space-y-5">
+          {rosterLoading && !rosterData && <LoadingState label="Loading assigned class rosters..." />}
+          {!rosterLoading && rosterError && !rosterData && (
+            <ErrorState message={rosterError} onRetry={refetchRoster} />
+          )}
+          {rosterData && rosterData.classes.length === 0 && (
+            <EmptyState
+              title="No assigned class rosters"
+              description="No published timetable slots or active subject allocations are linked to your faculty profile."
+            />
+          )}
+          {rosterData && rosterData.classes.length > 0 && (
+            <div className="space-y-4">
+              {rosterData.classes.map((cls) => (
+                <SurfacePanel
+                  key={`${cls.subject_id}-${cls.section_id}`}
+                  variant="deep"
+                  className="p-6 space-y-4 border border-glass-border"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-glass-border">
+                    <div>
+                      <h3 className="text-lg font-bold text-text-primary">
+                        {cls.subject_name}{' '}
+                        <span className="font-mono text-xs text-text-muted font-normal">({cls.subject_code})</span>
+                      </h3>
+                      <p className="text-xs text-text-secondary">
+                        Section {cls.section_name} · Read-only enrolled roster
+                      </p>
+                    </div>
+                    <StatusPill variant="present" label={`${cls.total_enrolled} ACTIVE`} />
+                  </div>
+
+                  {cls.students.length === 0 ? (
+                    <EmptyState
+                      title="No active students"
+                      description={`No active enrolled students found in section ${cls.section_name}.`}
+                    />
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-glass-border text-text-muted font-mono uppercase text-[11px]">
+                            <th className="py-2.5 px-3 font-semibold">Student</th>
+                            <th className="py-2.5 px-3 font-semibold">Roll Number</th>
+                            <th className="py-2.5 px-3 font-semibold">Enrollment</th>
+                            <th className="py-2.5 px-3 font-semibold text-right">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-glass-border">
+                          {cls.students.map((stu) => (
+                            <tr key={stu.student_id} className="hover:bg-surface-raised/40 text-text-secondary">
+                              <td className="py-2.5 px-3 font-semibold text-text-primary">{stu.full_name}</td>
+                              <td className="py-2.5 px-3 font-mono text-text-muted">{stu.roll_number}</td>
+                              <td className="py-2.5 px-3 font-mono text-text-muted">{stu.enrollment_number}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-500/10 text-emerald-700 border border-emerald-500/25">
+                                  {stu.academic_status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </SurfacePanel>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {activeTab === 'weekly' && (
         <div className="space-y-5">

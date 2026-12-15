@@ -866,24 +866,27 @@ def isolated_3b_pg_fixture(migrator_conn):
         s2_u, s2_p = uuid.uuid4(), uuid.uuid4()
         s3_u, s3_p = uuid.uuid4(), uuid.uuid4()
         s4_u, s4_p = uuid.uuid4(), uuid.uuid4()
+        s5_u, s5_p = uuid.uuid4(), uuid.uuid4()
         students_spec = (
             (s1_u, s1_p, sec_a_id, "s1.p3b@test.edu", "Consented Active S1", "3B001", "EN3B001", "ACTIVE"),
             (s2_u, s2_p, sec_a_id, "s2.p3b@test.edu", "Revoked Active S2", "3B002", "EN3B002", "ACTIVE"),
             (s3_u, s3_p, sec_a_id, "s3.p3b@test.edu", "Suspended S3", "3B003", "EN3B003", "SUSPENDED"),
             (s4_u, s4_p, sec_b_id, "s4.p3b@test.edu", "Other Section S4", "3B004", "EN3B004", "ACTIVE"),
+            (s5_u, s5_p, sec_a_id, "s5.p3b@test.edu", "Legacy Model Active S5", "3B005", "EN3B005", "ACTIVE"),
         )
         for uid, pid, sec_id, email, name, roll, enr, status_val in students_spec:
             cur.execute("INSERT INTO users (id, institution_id, department_id, email, full_name, password_hash, is_active) VALUES (%s, %s, %s, %s, %s, %s, true);", (uid, inst_id, dept_id, email, name, pwd_hash))
             cur.execute("INSERT INTO user_roles (user_id, role) VALUES (%s, 'STUDENT');", (uid,))
             cur.execute("INSERT INTO student_profiles (id, user_id, department_id, section_id, roll_number, enrollment_number, academic_status) VALUES (%s, %s, %s, %s, %s, %s, %s);", (pid, uid, dept_id, sec_id, roll, enr, status_val))
 
-        for pid, vec, reg_status in (
-            (s1_p, s1_vec, "REGISTERED"),
-            (s2_p, s4_vec, "REVOKED"),
-            (s3_p, s4_vec, "REGISTERED"),
-            (s4_p, s4_vec, "REGISTERED"),
+        for pid, vec, reg_status, reg_model in (
+            (s1_p, s1_vec, "REGISTERED", settings.ARCFACE_MODEL_NAME),
+            (s2_p, s4_vec, "REVOKED", settings.ARCFACE_MODEL_NAME),
+            (s3_p, s4_vec, "REGISTERED", settings.ARCFACE_MODEL_NAME),
+            (s4_p, s4_vec, "REGISTERED", settings.ARCFACE_MODEL_NAME),
+            (s5_p, s1_vec, "REGISTERED", "arcface-legacy-v0"),
         ):
-            ct, nonce, key_id = encrypt_embedding(vec, institution_id=inst_id, student_id=pid, model_name=settings.ARCFACE_MODEL_NAME)
+            ct, nonce, key_id = encrypt_embedding(vec, institution_id=inst_id, student_id=pid, model_name=reg_model)
             cur.execute(
                 """
                 INSERT INTO student_face_registrations (
@@ -893,7 +896,7 @@ def isolated_3b_pg_fixture(migrator_conn):
                 )
                 VALUES (%s, %s, %s, true, %s, CURRENT_TIMESTAMP, %s, 512, %s, %s, %s, 0.9100, %s);
                 """,
-                (inst_id, dept_id, pid, settings.BIOMETRIC_CONSENT_VERSION, settings.ARCFACE_MODEL_NAME, ct, nonce, key_id, reg_status),
+                (inst_id, dept_id, pid, settings.BIOMETRIC_CONSENT_VERSION, reg_model, ct, nonce, key_id, reg_status),
             )
 
         ttv_id = uuid.uuid4()
@@ -1015,8 +1018,8 @@ async def test_postgresql_rls_end_to_end_identification_and_zero_attendance_muta
         _scrub_check_no_sensitive_fields(d_prov)
         assert d_prov["calibration_status"] == "PROVISIONAL_UNVALIDATED"
         assert d_prov["attendance_modified"] is False
-        assert d_prov["summary"]["total_enrolled"] == 2  # S1 & S2 active in Section A; S3 SUSPENDED excluded; S4 Sec B excluded
-        assert d_prov["summary"]["registered_consented_count"] == 1  # S1 only under Migration 0011 RLS + filters
+        assert d_prov["summary"]["total_enrolled"] == 3  # S1, S2 & S5 active in Section A; S3 SUSPENDED excluded; S4 Sec B excluded
+        assert d_prov["summary"]["registered_consented_count"] == 1  # S1 only (S2 REVOKED, S5 legacy model_name excluded)
         assert d_prov["summary"]["matched_count"] == 0
         assert d_prov["summary"]["uncertain_count"] == 1
         assert d_prov["detections"][0]["outcome"] == "UNCERTAIN"

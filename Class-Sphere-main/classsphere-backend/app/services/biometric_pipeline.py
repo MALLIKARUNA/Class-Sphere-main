@@ -79,9 +79,17 @@ class FaceDetector(Protocol):
 class OpenCVYuNetDetector:
     """OpenCV FaceDetectorYN wrapper providing bounding boxes and 5 facial landmarks."""
 
-    def __init__(self, model_path: str, score_threshold: float = 0.65) -> None:
+    def __init__(
+        self,
+        model_path: str,
+        score_threshold: float = 0.65,
+        max_detect_dim: int = 640,
+    ) -> None:
+        if max_detect_dim <= 0:
+            raise ValueError("max_detect_dim must be a positive integer.")
         self._model_path = model_path
         self._score_threshold = score_threshold
+        self._max_detect_dim = int(max_detect_dim)
         self._lock = Lock()
         self._verified_signature: Tuple[str, float] | None = None
 
@@ -118,31 +126,58 @@ class OpenCVYuNetDetector:
                 code="BIOMETRIC_MODEL_MISSING",
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        height, width = bgr_image.shape[:2]
-        with self._lock:
-            detector = cv2.FaceDetectorYN.create(
-                self._model_path,
-                "",
-                (width, height),
-                self._score_threshold,
-                0.3,
-                10,
-            )
-            _, raw_faces = detector.detect(bgr_image)
+        orig_h, orig_w = bgr_image.shape[:2]
+        if orig_h <= 0 or orig_w <= 0:
+            return []
+
+        max_side = max(orig_w, orig_h)
+        det_image = bgr_image
+        det_w, det_h = orig_w, orig_h
+        resized_buf: np.ndarray | None = None
+
+        try:
+            if max_side > self._max_detect_dim:
+                scale = self._max_detect_dim / float(max_side)
+                det_w = max(1, int(round(orig_w * scale)))
+                det_h = max(1, int(round(orig_h * scale)))
+                resized_buf = cv2.resize(bgr_image, (det_w, det_h), interpolation=cv2.INTER_AREA)
+                det_image = resized_buf
+
+            scale_x = det_w / float(orig_w)
+            scale_y = det_h / float(orig_h)
+
+            with self._lock:
+                detector = cv2.FaceDetectorYN.create(
+                    self._model_path,
+                    "",
+                    (det_w, det_h),
+                    self._score_threshold,
+                    0.3,
+                    10,
+                )
+                _, raw_faces = detector.detect(det_image)
+        finally:
+            if resized_buf is not None:
+                if resized_buf.flags.writeable:
+                    resized_buf.fill(0)
+                del resized_buf
 
         if raw_faces is None or len(raw_faces) == 0:
             return []
 
         faces: list[DetectedFace] = []
         for row in raw_faces:
-            x, y, w, h = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+            x = int(round(float(row[0]) / scale_x))
+            y = int(round(float(row[1]) / scale_y))
+            w = max(1, int(round(float(row[2]) / scale_x)))
+            h = max(1, int(round(float(row[3]) / scale_y)))
             landmarks = np.array(
                 [
-                    [row[4], row[5]],   # right eye
-                    [row[6], row[7]],   # left eye
-                    [row[8], row[9]],   # nose tip
-                    [row[10], row[11]], # right mouth
-                    [row[12], row[13]], # left mouth
+                    [float(row[4]) / scale_x, float(row[5]) / scale_y],   # right eye
+                    [float(row[6]) / scale_x, float(row[7]) / scale_y],   # left eye
+                    [float(row[8]) / scale_x, float(row[9]) / scale_y],   # nose tip
+                    [float(row[10]) / scale_x, float(row[11]) / scale_y], # right mouth
+                    [float(row[12]) / scale_x, float(row[13]) / scale_y], # left mouth
                 ],
                 dtype=np.float32,
             )
@@ -294,6 +329,7 @@ class BiometricPipeline:
                 code="FACE_OUT_OF_BOUNDS",
             )
 
+        crop_h, crop_w = crop.shape[:2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         mean_luma = float(np.mean(gray))
         if mean_luma < 30.0:
@@ -307,7 +343,27 @@ class BiometricPipeline:
                 code="IMAGE_OVEREXPOSED",
             )
 
-        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        # Normalize oversized face crops (>224px short side) to a canonical 224px scale
+        # before Laplacian variance so crisp high-res close-ups aren't falsely rejected
+        # while genuinely blurry portraits still fail the 18.0 threshold.
+        sharpness_target_dim = 224
+        min_crop_side = min(crop_h, crop_w)
+        gray_for_sharpness = gray
+        resized_gray: np.ndarray | None = None
+        try:
+            if min_crop_side > sharpness_target_dim:
+                sharp_scale = sharpness_target_dim / float(min_crop_side)
+                sharp_w = max(1, int(round(crop_w * sharp_scale)))
+                sharp_h = max(1, int(round(crop_h * sharp_scale)))
+                resized_gray = cv2.resize(gray, (sharp_w, sharp_h), interpolation=cv2.INTER_AREA)
+                gray_for_sharpness = resized_gray
+            sharpness = float(cv2.Laplacian(gray_for_sharpness, cv2.CV_64F).var())
+        finally:
+            if resized_gray is not None:
+                if resized_gray.flags.writeable:
+                    resized_gray.fill(0)
+                del resized_gray
+
         if sharpness < 18.0:
             raise BiometricValidationError(
                 "Captured face appears blurry. Hold steady for a moment and retake the photo.",

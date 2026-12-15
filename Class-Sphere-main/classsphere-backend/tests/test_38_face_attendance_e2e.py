@@ -1082,3 +1082,200 @@ def test_calibrate_classroom_probe_extraction_pipeline(tmp_path, monkeypatch):
     assert classroom_calls["n"] == 1
     assert report["known_probes"] == 1
     assert any("NO_YOLO_FACE_DETECTED" in err for err in report["extraction_errors"])
+
+
+def test_calibrate_group_annotations_hungarian_unknown_and_failures(tmp_path, monkeypatch):
+    """
+    Verify multi-face group-photo calibration:
+    - Matching annotated faces via bbox & interior point to YOLO boxes
+    - 1:1 Hungarian assignment across enrolled gallery without duplicate matches
+    - Unknown impostor rejection, alignment failure counting, and missed YOLO detection reporting
+    """
+    from app.services.biometric_pipeline import BiometricExtractionResult, biometric_pipeline
+    from app.services.classroom_identification_service import FaceAlignmentResult
+    from scripts.calibrate_biometric_thresholds import run_dataset_calibration
+
+    (tmp_path / "enrolled" / "stu_01").mkdir(parents=True)
+    (tmp_path / "enrolled" / "stu_02").mkdir(parents=True)
+    (tmp_path / "group_photos").mkdir(parents=True)
+
+    jpg = _sample_jpg(width=640, height=480)
+    (tmp_path / "enrolled" / "stu_01" / "ref.jpg").write_bytes(jpg)
+    (tmp_path / "enrolled" / "stu_02" / "ref.jpg").write_bytes(jpg)
+    (tmp_path / "group_photos" / "room1.jpg").write_bytes(jpg)
+
+    import json
+
+    ann = {
+        "photos": [
+            {
+                "image": "group_photos/room1.jpg",
+                "faces": [
+                    {"student_key": "stu_01", "bbox": [20, 20, 80, 80]},
+                    {"student_key": "stu_02", "point": [160, 60]},
+                    {"student_key": "unknown", "bbox": [260, 20, 80, 80]},
+                    {"student_key": "stu_01", "bbox": [380, 20, 80, 80]},
+                    {"student_key": "stu_02", "bbox": [520, 380, 60, 60]},
+                ],
+            }
+        ]
+    }
+    ann_path = tmp_path / "group_annotations.json"
+    ann_path.write_text(json.dumps(ann), encoding="utf-8")
+
+    v1 = _unit_vec(1101)
+    v2 = _unit_vec(1202)
+    v_unknown = _unit_vec(1303)
+    enroll_vecs = iter([v1, v2])
+
+    monkeypatch.setattr(
+        biometric_pipeline,
+        "extract_embedding",
+        lambda _b: BiometricExtractionResult(embedding=next(enroll_vecs), quality_score=0.95, model_name=settings.ARCFACE_MODEL_NAME),
+    )
+
+    class _StubOrt:
+        def run(self, _out, _inp):
+            return [np.zeros((1, 5, 1), dtype=np.float32)]
+
+    monkeypatch.setattr(yolo_face_detector, "_ensure_session", lambda: (_StubOrt(), "in", "out"))
+    monkeypatch.setattr(classroom_identification_service, "_ensure_recognition_models", lambda: (object(), object()))
+    monkeypatch.setattr(
+        YoloFaceDetector,
+        "postprocess_detections",
+        staticmethod(
+            lambda **_kw: [
+                (20, 20, 80, 80, 0.96),
+                (120, 20, 80, 80, 0.94),
+                (260, 20, 80, 80, 0.91),
+                (380, 20, 80, 80, 0.85),
+            ]
+        ),
+    )
+
+    # Box 0 -> matches v1, Box 1 -> matches v2, Box 2 -> unknown orthogonal vector, Box 3 -> blurry failure
+    def _align_by_bbox(*_args, bbox, **_kwargs):
+        bx = bbox[0]
+        if bx == 20:
+            return FaceAlignmentResult("ALIGNED", 44.0, _close_vec(v1, 0.005, 1401))
+        if bx == 120:
+            return FaceAlignmentResult("ALIGNED", 41.0, _close_vec(v2, 0.005, 1402))
+        if bx == 260:
+            return FaceAlignmentResult("ALIGNED", 39.0, v_unknown)
+        return FaceAlignmentResult("IMAGE_TOO_BLURRY", 4.1, None)
+
+    monkeypatch.setattr(classroom_identification_service, "_align_and_embed_yolo_face", _align_by_bbox)
+
+    report = run_dataset_calibration(str(tmp_path), group_annotations_path=str(ann_path))
+    assert report["calibration_status"] == "UNVALIDATED_OFFLINE_REPORT"
+    assert report["probe_mode"] == "group_annotations"
+    assert report["group_photos_evaluated"] == 1
+    assert report["total_annotated_faces"] == 5
+    assert report["missed_yolo_detections"] == 1
+    assert report["alignment_failures"] == {"IMAGE_TOO_BLURRY": 1}
+    assert report["aligned_probes_count"] == 3
+    assert report["known_probes"] == 2
+    assert report["unknown_probes"] == 1
+    assert report["hungarian_1to1_summary"] == {
+        "correct_matches": 2,
+        "misidentifications": 0,
+        "uncertain_or_missed_known": 0,
+        "unknown_rejected": 1,
+        "unknown_uncertain": 0,
+        "unknown_false_accepts": 0,
+        "duplicate_student_assignments": 0,
+    }
+
+
+def test_calibrate_edge_cases_single_identity_margin_and_unknown_uncertain(tmp_path, monkeypatch):
+    """
+    Verify calibration edge cases:
+    1. Fewer than two enrolled identities leaves genuine_margin_p10 as None (never > 1.0 fallback).
+    2. Unknown impostor face classified as UNCERTAIN increments unknown_uncertain (not uncertain_or_missed_known).
+    """
+    import json
+    from app.services.biometric_pipeline import BiometricExtractionResult, biometric_pipeline
+    from app.services.classroom_identification_service import FaceAlignmentResult
+    from scripts.calibrate_biometric_thresholds import compute_cosine_similarity_metrics, run_dataset_calibration
+
+    # 1. Single enrolled identity -> genuine_margin_p10 is None
+    v1 = _unit_vec(2101)
+    single_report = compute_cosine_similarity_metrics(
+        {"stu_01": v1},
+        [("stu_01", _close_vec(v1, 0.01, 2102))],
+    )
+    assert single_report["genuine_margin_p10"] is None
+
+    # 2. Unknown face with similarity ~0.38 (between 0.30 uncertain and 0.45 match) -> unknown_uncertain == 1
+    v2 = _unit_vec(2201)
+    v_orth = _unit_vec(2301)
+    v_orth = v_orth - float(np.dot(v_orth, v2)) * v2
+    v_orth = (v_orth / np.linalg.norm(v_orth)).astype(np.float32)
+    # Construct unit vector with cos(sim) = 0.38 against v2
+    alpha = 0.38
+    v_ambiguous_unknown = (alpha * v2 + float(np.sqrt(1.0 - alpha * alpha)) * v_orth).astype(np.float32)
+    v_ambiguous_unknown /= float(np.linalg.norm(v_ambiguous_unknown))
+
+    (tmp_path / "enrolled" / "stu_01").mkdir(parents=True)
+    (tmp_path / "enrolled" / "stu_02").mkdir(parents=True)
+    (tmp_path / "group_photos").mkdir(parents=True)
+
+    jpg = _sample_jpg(width=640, height=480)
+    (tmp_path / "enrolled" / "stu_01" / "ref.jpg").write_bytes(jpg)
+    (tmp_path / "enrolled" / "stu_02" / "ref.jpg").write_bytes(jpg)
+    (tmp_path / "group_photos" / "room2.jpg").write_bytes(jpg)
+
+    ann = {
+        "photos": [
+            {
+                "image": "group_photos/room2.jpg",
+                "faces": [
+                    {"student_key": "stu_01", "bbox": [20, 20, 80, 80]},
+                    {"student_key": "unknown", "bbox": [140, 20, 80, 80]},
+                ],
+            }
+        ]
+    }
+    ann_path = tmp_path / "group_annotations.json"
+    ann_path.write_text(json.dumps(ann), encoding="utf-8")
+
+    enroll_vecs = iter([v1, v2])
+    monkeypatch.setattr(
+        biometric_pipeline,
+        "extract_embedding",
+        lambda _b: BiometricExtractionResult(embedding=next(enroll_vecs), quality_score=0.95, model_name=settings.ARCFACE_MODEL_NAME),
+    )
+
+    class _StubOrt:
+        def run(self, _out, _inp):
+            return [np.zeros((1, 5, 1), dtype=np.float32)]
+
+    monkeypatch.setattr(yolo_face_detector, "_ensure_session", lambda: (_StubOrt(), "in", "out"))
+    monkeypatch.setattr(classroom_identification_service, "_ensure_recognition_models", lambda: (object(), object()))
+    monkeypatch.setattr(
+        YoloFaceDetector,
+        "postprocess_detections",
+        staticmethod(lambda **_kw: [(20, 20, 80, 80, 0.96), (140, 20, 80, 80, 0.92)]),
+    )
+    monkeypatch.setattr(
+        classroom_identification_service,
+        "_align_and_embed_yolo_face",
+        lambda *_a, bbox, **_kw: FaceAlignmentResult(
+            "ALIGNED",
+            42.0,
+            _close_vec(v1, 0.005, 2401) if bbox[0] == 20 else v_ambiguous_unknown,
+        ),
+    )
+
+    report = run_dataset_calibration(str(tmp_path), group_annotations_path=str(ann_path))
+    assert isinstance(report["genuine_margin_p10"], float)
+    assert -2.0 <= report["genuine_margin_p10"] <= 2.0
+    assert report["hungarian_1to1_summary"] == {
+        "correct_matches": 1,
+        "misidentifications": 0,
+        "uncertain_or_missed_known": 0,
+        "unknown_rejected": 0,
+        "unknown_uncertain": 1,
+        "unknown_false_accepts": 0,
+        "duplicate_student_assignments": 0,
+    }

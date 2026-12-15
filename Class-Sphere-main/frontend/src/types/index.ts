@@ -80,6 +80,7 @@ export interface AttendanceRecordItem {
   verified_by_photo: boolean;
   manual_override: boolean;
   override_reason?: string;
+  face_registered_ready?: boolean | null;
   marked_at: string;
 }
 
@@ -90,7 +91,7 @@ export interface AttendanceSessionData {
   started_at: string;
   closed_at?: string;
   classroom_photo_url?: string;
-  detected_faces_count: number;
+  detected_faces_count: number | null;
   verified_matches_count: number;
   pending_reviews_count: number;
   records: AttendanceRecordItem[];

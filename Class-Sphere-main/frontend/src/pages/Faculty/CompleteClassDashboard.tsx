@@ -8,6 +8,7 @@ import { Button } from '../../components/ui/Button';
 import { LoadingState } from '../../components/ui/LoadingState';
 import { ErrorState } from '../../components/ui/ErrorState';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { FacultySessionSelector } from '../../components/faculty/FacultySessionSelector';
 import { attendanceApi, eventApi, facultyApi } from '../../services/api';
 import { useApiQuery } from '../../hooks/useApiQuery';
 
@@ -15,31 +16,55 @@ export const CompleteClassDashboard: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { data: today } = useApiQuery(() => facultyApi.getTodayClasses(), []);
+  const { data: dashboard } = useApiQuery(() => facultyApi.getDashboard(), []);
   const [sessionId, setSessionId] = useState<string>(() => searchParams.get('sessionId') ?? '');
+
+  const todayClasses = today?.classes ?? [];
+  const todaySessionIds = new Set(todayClasses.map((c) => c.session_id ?? c.id));
+  const recentSessions = (dashboard?.attendance_trend ?? []).filter(
+    (item) => !todaySessionIds.has(item.session_id)
+  );
 
   useEffect(() => {
     const paramId = searchParams.get('sessionId');
     if (paramId && paramId !== sessionId) {
       setSessionId(paramId);
-    } else if (!sessionId && today?.classes.length) {
-      const live = today.classes.find((c) => c.status === 'IN_PROGRESS') ?? today.classes[0];
+    } else if (!sessionId && todayClasses.length > 0) {
+      const started = todayClasses.filter(
+        (c) => c.attendance_taken || c.status === 'IN_PROGRESS' || c.status === 'COMPLETED'
+      );
+      const live =
+        started.find((c) => c.status === 'IN_PROGRESS') ?? started[0] ?? todayClasses[0];
       setSessionId(live.session_id ?? live.id);
+    } else if (!sessionId && today && todayClasses.length === 0 && recentSessions.length > 0) {
+      setSessionId(recentSessions[0].session_id);
     }
-  }, [today, sessionId, searchParams]);
+  }, [today, todayClasses, recentSessions, sessionId, searchParams]);
 
   const withSession = (path: string) =>
     sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
 
-  const { data: session, loading, error, refetch } = useApiQuery(
+  const selected = todayClasses.find((c) => (c.session_id ?? c.id) === sessionId);
+  const selectedRecent = recentSessions.find((t) => t.session_id === sessionId);
+  const selectedIsUnstartedScheduled = Boolean(
+    selected &&
+      !selected.attendance_taken &&
+      selected.status !== 'COMPLETED' &&
+      selected.status !== 'CANCELLED'
+  );
+
+  const { data: rawSession, loading, error, refetch } = useApiQuery(
     () => attendanceApi.getSession(sessionId),
     [sessionId],
-    { enabled: !!sessionId }
+    { enabled: Boolean(sessionId) && !selectedIsUnstartedScheduled }
   );
+  const session = selectedIsUnstartedScheduled ? null : rawSession;
+  const isNotStartedError =
+    selectedIsUnstartedScheduled ||
+    (error?.toLowerCase().includes('not been started') ?? false);
   const { data: activity } = useApiQuery(() => eventApi.getIndividualSummary(sessionId), [sessionId], {
     enabled: !!sessionId,
   });
-
-  const selected = today?.classes.find((c) => (c.session_id ?? c.id) === sessionId);
   const activityTotals = (activity?.students ?? []).reduce(
     (acc, student) => ({
       phone: acc.phone + student.phone_event_count,
@@ -66,33 +91,42 @@ export const CompleteClassDashboard: React.FC = () => {
         }
       />
 
-      {today && today.classes.length > 1 && (
-        <div className="flex items-center gap-2">
-          <label className="text-xs text-text-secondary shrink-0" htmlFor="dashboard-session-select">
-            Session
-          </label>
-          <select
-            id="dashboard-session-select"
-            value={sessionId}
-            onChange={(e) => {
-              const nextId = e.target.value;
-              setSessionId(nextId);
-              setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
-            }}
-            className="w-full h-10 bg-surface-deep text-text-primary text-xs rounded-xl border border-input-border px-3 focus-ring"
-          >
-            {today.classes.map((c) => (
-              <option key={c.id} value={c.session_id ?? c.id}>
-                {c.scheduled_time} · {c.subject_code} · {c.section_name} · {c.status}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      <FacultySessionSelector
+        id="dashboard-session-select"
+        sessionId={sessionId}
+        todayClasses={todayClasses}
+        recentSessions={recentSessions}
+        onChange={(nextId) => {
+          setSessionId(nextId);
+          setSearchParams(nextId ? { sessionId: nextId } : {}, { replace: true });
+        }}
+      />
 
       {loading && <LoadingState label="Loading session dashboard..." />}
-      {!loading && error && <ErrorState message={error} onRetry={refetch} />}
-      {!loading && !error && !session && (
+      {!loading && error && !isNotStartedError && <ErrorState message={error} onRetry={refetch} />}
+      {!loading && isNotStartedError && (
+        <SurfacePanel variant="deep" className="max-w-2xl mx-auto p-6 border border-teal/25 bg-teal/5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-mono uppercase text-teal block">Scheduled Lecture</span>
+              <h3 className="text-lg font-bold text-text-primary mt-0.5">
+                {selected ? `${selected.subject_code} · ${selected.section_name ?? '—'}` : 'Attendance Not Started'}
+              </h3>
+              <p className="text-xs text-text-secondary mt-1">
+                Attendance has not been started for this scheduled session yet. No attendance session was automatically created.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => navigate(withSession('/faculty/attendance'))}
+            >
+              Open Attendance Console →
+            </Button>
+          </div>
+        </SurfacePanel>
+      )}
+      {!loading && !error && !isNotStartedError && !session && (
         <EmptyState title="No session selected" description="Pick a lecture to inspect its dashboard." />
       )}
 
@@ -103,7 +137,7 @@ export const CompleteClassDashboard: React.FC = () => {
               <div>
                 <span className="text-[11px] font-mono uppercase text-teal">Complete information for one class</span>
                 <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-text-primary mt-1">
-                  {session.subject_code} · {selected?.scheduled_time ?? '—'}
+                  {session.subject_code} · {selected?.scheduled_time ?? selectedRecent?.session_date ?? '—'}
                 </h2>
                 <span className="text-xs text-text-secondary mt-0.5 block">
                   {session.section_name ?? '—'} · ROOM {session.room_number ?? '—'} · {session.total_enrolled} enrolled
@@ -169,7 +203,15 @@ export const CompleteClassDashboard: React.FC = () => {
                 <div className="space-y-1 text-[11px] font-mono text-text-secondary">
                   <div className="flex justify-between">
                     <span className="text-text-muted">Enrolled roster</span>
-                    <span className="text-text-primary">{session.detected_faces_count}</span>
+                    <span className="text-text-primary">{session.total_enrolled}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-text-muted">Detected faces</span>
+                    <span className="text-text-primary">
+                      {session.detected_faces_count !== null && session.detected_faces_count !== undefined
+                        ? session.detected_faces_count
+                        : 'Not recorded'}
+                    </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-text-muted">Verified matches</span>
@@ -213,7 +255,7 @@ export const CompleteClassDashboard: React.FC = () => {
                 <div className="space-y-1.5 text-xs font-mono">
                   <div className="flex justify-between">
                     <span className="text-text-muted">Date</span>
-                    <span className="text-text-primary">{selected?.session_date ?? '—'}</span>
+                    <span className="text-text-primary">{selected?.session_date ?? selectedRecent?.session_date ?? '—'}</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-text-muted">Window</span>

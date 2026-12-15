@@ -295,6 +295,7 @@ export interface AttendanceRecordItem {
   confidence_score: number | null;
   verified_by_photo: boolean;
   manual_override: boolean;
+  face_registered_ready?: boolean | null;
   marked_at: string;
 }
 
@@ -308,7 +309,7 @@ export interface AttendanceSessionData {
   status: 'ACTIVE' | 'CLOSED' | 'FINALIZED';
   started_at: string | null;
   closed_at: string | null;
-  detected_faces_count: number;
+  detected_faces_count: number | null;
   verified_matches_count: number;
   pending_reviews_count: number;
   present_count: number;
@@ -318,6 +319,53 @@ export interface AttendanceSessionData {
   total_enrolled: number;
   is_finalized: boolean;
   records: AttendanceRecordItem[];
+}
+
+export interface FacultyAllocatedSubject {
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  credits: number;
+  section_id: string;
+  section_name: string;
+  academic_term: string;
+}
+
+export interface FacultyProfileDetailResponse {
+  id: string;
+  full_name: string;
+  email: string;
+  employee_code: string;
+  designation: string;
+  max_weekly_hours: number;
+  is_active: boolean;
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  allocated_subjects: FacultyAllocatedSubject[];
+}
+
+export interface FacultyRosterStudentItem {
+  student_id: string;
+  full_name: string;
+  roll_number: string;
+  enrollment_number: string;
+  academic_status: string;
+}
+
+export interface FacultyAssignedClassRoster {
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  section_id: string;
+  section_name: string;
+  total_enrolled: number;
+  students: FacultyRosterStudentItem[];
+}
+
+export interface FacultyAssignedRosterResponse {
+  faculty_id: string;
+  classes: FacultyAssignedClassRoster[];
 }
 
 export interface FacultyOverviewData {
@@ -574,6 +622,14 @@ export const facultyApi = {
     const res = await api.get<FacultyOverviewData>('/faculty/dashboard');
     return res.data;
   },
+  getProfile: async (): Promise<FacultyProfileDetailResponse> => {
+    const res = await api.get<FacultyProfileDetailResponse>('/faculty/profile');
+    return res.data;
+  },
+  getRoster: async (): Promise<FacultyAssignedRosterResponse> => {
+    const res = await api.get<FacultyAssignedRosterResponse>('/faculty/roster');
+    return res.data;
+  },
   getDailyOverview: async () => {
     const res = await api.get<{ today: string; classes: (ScheduleItem & { activity_breakdown: Record<string, number> })[] }>(
       '/faculty/daily-overview'
@@ -603,13 +659,15 @@ export const facultyApi = {
   },
   detectClassroomFaces: async (
     imageBlob: Blob,
-    confidenceThreshold = 0.45,
-    iouThreshold = 0.45
+    confidenceThreshold: number,
+    iouThreshold: number,
+    sessionId: string
   ): Promise<ClassroomFaceDetectionResponse> => {
     const formData = new FormData();
     formData.append('image', imageBlob, 'classroom_photo.jpg');
     formData.append('confidence_threshold', String(confidenceThreshold));
     formData.append('iou_threshold', String(iouThreshold));
+    formData.append('session_id', sessionId);
     const res = await api.post<ClassroomFaceDetectionResponse>('/faculty/face-detection', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });

@@ -20,12 +20,14 @@ import {
   X,
   GraduationCap,
   RefreshCw,
+  Briefcase,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useNav } from '../../context/NavContext';
 import { RoleBadge } from '../ui/RoleBadge';
-import { notificationApi, studentApi } from '../../services/api';
+import { facultyApi, FacultyProfileDetailResponse, notificationApi, studentApi } from '../../services/api';
 import { StudentNotificationItem, StudentProfileDetailResponse } from '../../types';
+import { FacultyProfileModal } from './FacultyProfileModal';
 import clsx from 'clsx';
 
 export const DesktopTopNav: React.FC = () => {
@@ -55,9 +57,10 @@ export const DesktopTopNav: React.FC = () => {
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const notifButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Student Profile Modal State
+  // Profile Modal State (Student & Faculty)
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [studentProfile, setStudentProfile] = useState<StudentProfileDetailResponse | null>(null);
+  const [facultyProfile, setFacultyProfile] = useState<FacultyProfileDetailResponse | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
 
   const fetchNotifications = async () => {
@@ -97,6 +100,16 @@ export const DesktopTopNav: React.FC = () => {
         setLoadingProfile(true);
         const data = await studentApi.getProfile();
         setStudentProfile(data);
+      } catch {
+        // Fallback
+      } finally {
+        setLoadingProfile(false);
+      }
+    } else if (role === 'FACULTY' && !facultyProfile) {
+      try {
+        setLoadingProfile(true);
+        const data = await facultyApi.getProfile();
+        setFacultyProfile(data);
       } catch {
         // Fallback
       } finally {
@@ -796,6 +809,17 @@ export const DesktopTopNav: React.FC = () => {
                     Press <kbd className="px-1 py-0.5 bg-surface-raised rounded text-text-secondary font-mono">Alt+N</kbd> to toggle nav
                   </div>
 
+                  {role === 'FACULTY' && (
+                    <button
+                      onClick={handleOpenProfileModal}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-surface-raised transition-colors focus-ring mb-1"
+                      role="menuitem"
+                    >
+                      <Briefcase className="w-3.5 h-3.5 text-teal" />
+                      <span>Faculty Profile</span>
+                    </button>
+                  )}
+
                   {role === 'STUDENT' && (
                     <>
                       <button
@@ -836,7 +860,7 @@ export const DesktopTopNav: React.FC = () => {
       </header>
 
       {/* Student Academic Profile Modal */}
-      {showProfileModal && (
+      {showProfileModal && role === 'STUDENT' && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150"
           role="dialog"
@@ -921,6 +945,15 @@ export const DesktopTopNav: React.FC = () => {
           </div>
         </div>
       )}
+
+      <FacultyProfileModal
+        open={showProfileModal && role === 'FACULTY'}
+        loading={loadingProfile}
+        profile={facultyProfile}
+        fallbackName={user?.full_name}
+        fallbackEmail={user?.email}
+        onClose={() => setShowProfileModal(false)}
+      />
     </>
   );
 };

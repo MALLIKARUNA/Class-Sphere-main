@@ -387,6 +387,13 @@ def faculty_security_fixture(migrator_conn):
     try:
         yield {
             "inst_id": inst_id,
+            "dept1_id": dept1_id,
+            "fac1_pid": fac1_pid,
+            "subj1_id": subj1_id,
+            "sec1_id": sec1_id,
+            "room1_id": room1_id,
+            "stu_uid": stu_uid,
+            "stu_pid": stu_pid,
             "password": pwd,
             "emails": emails,
             "sess_f1_open_id": str(sess_f1_open_id),
@@ -614,3 +621,379 @@ async def test_pending_reviews_closed_at_fallback_and_is_finalized_parity(
     dash_after = await async_client.get("/api/v1/faculty/dashboard", headers=headers)
     assert dash_after.status_code == 200
     assert dash_after.json()["kpis"]["pending_reviews"] == 0
+
+
+@pytest.mark.asyncio
+async def test_faculty_sos_governance_restrictions_and_alert_ownership(
+    async_client, migrator_conn, faculty_security_fixture
+):
+    f = faculty_security_fixture
+    tag = uuid.uuid4().hex[:6]
+    sos_id = uuid.uuid4()
+    alt_f1_id = uuid.uuid4()
+    alt_f2_id = uuid.uuid4()
+    alt_dept_id = uuid.uuid4()
+
+    with migrator_conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO sos_incidents (id, institution_id, department_id, room_id, reported_by_user_id, incident_code, severity, status, location_description, notes)
+            VALUES (%s, %s, %s, %s, %s, %s, 'CRITICAL', 'REPORTED', 'Room 101', 'Faculty SOS test');
+            """,
+            (sos_id, f["inst_id"], f["dept1_id"], f["room1_id"], f["stu_uid"], f"SOS39-{tag}"),
+        )
+        cur.execute(
+            """
+            INSERT INTO alerts (id, department_id, class_session_id, alert_code, severity, status, title, description)
+            VALUES (%s, %s, %s, %s, 'HIGH', 'ACTIVE', 'Fac1 Session Alert', 'Own session alert'),
+                   (%s, %s, %s, %s, 'HIGH', 'ACTIVE', 'Fac2 Session Alert', 'Other faculty session alert'),
+                   (%s, %s, NULL, %s, 'MEDIUM', 'ACTIVE', 'Dept Broadcast Alert', 'Department-wide safety notice');
+            """,
+            (
+                alt_f1_id, f["dept1_id"], f["sess_f1_open_id"], f"ALTF1-{tag}",
+                alt_f2_id, f["dept1_id"], f["sess_f2_open_id"], f"ALTF2-{tag}",
+                alt_dept_id, f["dept1_id"], f"ALTDEPT-{tag}",
+            ),
+        )
+
+    fac1_token = await _login(async_client, f["inst_id"], f["emails"]["fac1"], f["password"])
+    hod_token = await _login(async_client, f["inst_id"], f["emails"]["hod"], f["password"])
+    fac1_h = {"Authorization": f"Bearer {fac1_token}"}
+    hod_h = {"Authorization": f"Bearer {hod_token}"}
+
+    # 1. Faculty sees own session alert, department broadcast alert, and SOS, but NOT fac2's private session alert
+    alerts_res = await async_client.get("/api/v1/faculty/alerts", headers=fac1_h)
+    assert alerts_res.status_code == 200, alerts_res.text
+    alert_ids = {a["id"] for a in alerts_res.json()["alerts"]}
+    inc_ids = {i["id"] for i in alerts_res.json()["incidents"]}
+    assert str(alt_f1_id) in alert_ids and str(alt_dept_id) in alert_ids
+    assert str(alt_f2_id) not in alert_ids and str(alt_f2_id) not in inc_ids
+    assert str(sos_id) in inc_ids
+
+    all_inc_res = await async_client.get("/api/v1/incidents", headers=fac1_h)
+    assert all_inc_res.status_code == 200
+    all_inc_ids = {i["id"] for i in all_inc_res.json()}
+    assert str(alt_f2_id) not in all_inc_ids
+
+    # 2. Cross-faculty session alert history & transitions rejected with 403
+    for method, path, body in (
+        ("GET", f"/api/v1/incidents/{alt_f2_id}/history?source=ALERT", None),
+        ("POST", f"/api/v1/incidents/{alt_f2_id}/acknowledge", {"source": "ALERT"}),
+        ("POST", f"/api/v1/incidents/{alt_f2_id}/resolve", {"source": "ALERT"}),
+    ):
+        res = await async_client.request(method, path, headers=fac1_h, json=body)
+        assert res.status_code == 403, f"Expected 403 for {method} {path}: {res.text}"
+        assert res.json()["error"]["code"] == "ALERT_SESSION_NOT_OWNED"
+
+    # 3. Faculty can acknowledge and resolve own session alert and department-wide alert; duplicate resolve is 409
+    assert (await async_client.post(f"/api/v1/incidents/{alt_f1_id}/acknowledge", headers=fac1_h, json={"source": "ALERT"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/incidents/{alt_f1_id}/resolve", headers=fac1_h, json={"source": "ALERT"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/incidents/{alt_dept_id}/resolve", headers=fac1_h, json={"source": "ALERT"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/incidents/{alt_dept_id}/resolve", headers=fac1_h, json={"source": "ALERT"})).status_code == 409
+
+    # 4. Faculty can acknowledge and escalate SOS, but CANNOT perform governance-only SOS transitions
+    assert (await async_client.post(f"/api/v1/incidents/{sos_id}/acknowledge", headers=fac1_h, json={"source": "SOS"})).status_code == 200
+    assert (await async_client.post(f"/api/v1/incidents/{sos_id}/escalate", headers=fac1_h, json={"source": "SOS"})).status_code == 200
+
+    for forbidden_target in ("EXTERNAL_HANDOFF_PENDING", "EXTERNAL_HANDOFF_CONFIRMED", "CAMPUS_RESOLVED"):
+        blocked = await async_client.post(
+            f"/api/v1/incidents/{sos_id}/resolve",
+            headers=fac1_h,
+            json={"source": "SOS", "status": forbidden_target},
+        )
+        assert blocked.status_code == 403, blocked.text
+        assert blocked.json()["error"]["code"] == "FACULTY_SOS_GOVERNANCE_RESTRICTED"
+
+    # HOD retains full SOS governance workflow
+    assert (
+        await async_client.post(
+            f"/api/v1/incidents/{sos_id}/escalate",
+            headers=hod_h,
+            json={"source": "SOS", "status": "EXTERNAL_HANDOFF_PENDING"},
+        )
+    ).status_code == 200
+    assert (
+        await async_client.post(
+            f"/api/v1/incidents/{sos_id}/resolve",
+            headers=hod_h,
+            json={"source": "SOS", "status": "CAMPUS_RESOLVED"},
+        )
+    ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_face_detection_mandatory_active_session_and_upload_guards(
+    async_client, migrator_conn, faculty_security_fixture
+):
+    import cv2
+    import numpy as np
+    from app.core.config import settings
+
+    f = faculty_security_fixture
+    open_sess_id = uuid.uuid4()
+    open_att_id = uuid.uuid4()
+    comp_unfin_sess_id = uuid.uuid4()
+
+    with migrator_conn.cursor() as cur:
+        cur.execute(
+            "SELECT id FROM timetable_slots WHERE department_id = %s AND faculty_id = %s LIMIT 1;",
+            (f["dept1_id"], f["fac1_pid"]),
+        )
+        slot_id = cur.fetchone()["id"]
+        cur.execute(
+            """
+            INSERT INTO class_sessions (id, department_id, timetable_slot_id, actual_faculty_id, actual_room_id, session_date, status, ended_at, is_demo_fixture)
+            VALUES (%s, %s, %s, %s, %s, CURRENT_DATE, 'IN_PROGRESS', NULL, false),
+                   (%s, %s, %s, %s, %s, CURRENT_DATE - 1, 'COMPLETED', now(), false);
+            """,
+            (
+                open_sess_id, f["dept1_id"], slot_id, f["fac1_pid"], f["room1_id"],
+                comp_unfin_sess_id, f["dept1_id"], slot_id, f["fac1_pid"], f["room1_id"],
+            ),
+        )
+        cur.execute(
+            """
+            INSERT INTO attendance_sessions (id, department_id, class_session_id, present_count, late_count, unverified_count, total_enrolled, is_finalized)
+            VALUES (%s, %s, %s, 0, 0, 0, 1, false);
+            """,
+            (open_att_id, f["dept1_id"], open_sess_id),
+        )
+
+    ok, buf = cv2.imencode(".jpg", np.full((240, 320, 3), 180, dtype=np.uint8))
+    assert ok
+    valid_jpeg = buf.tobytes()
+
+    fac1_token = await _login(async_client, f["inst_id"], f["emails"]["fac1"], f["password"])
+    stu_token = await _login(async_client, f["inst_id"], f["emails"]["stu"], f["password"])
+    headers = {"Authorization": f"Bearer {fac1_token}"}
+    stu_headers = {"Authorization": f"Bearer {stu_token}"}
+
+    # 1. Missing session_id rejected with 422
+    missing_sid = await async_client.post(
+        "/api/v1/faculty/face-detection",
+        headers=headers,
+        files={"image": ("test.jpg", valid_jpeg, "image/jpeg")},
+    )
+    assert missing_sid.status_code == 422, missing_sid.text
+
+    # 2. Unauthenticated & STUDENT role rejected
+    assert (
+        await async_client.post(
+            "/api/v1/faculty/face-detection",
+            data={"session_id": str(open_sess_id)},
+            files={"image": ("test.jpg", valid_jpeg, "image/jpeg")},
+        )
+    ).status_code == 401
+    assert (
+        await async_client.post(
+            "/api/v1/faculty/face-detection",
+            headers=stu_headers,
+            data={"session_id": str(open_sess_id)},
+            files={"image": ("test.jpg", valid_jpeg, "image/jpeg")},
+        )
+    ).status_code == 403
+
+    # 3. Cross-faculty session_id rejected cleanly before image parsing (403)
+    cross = await async_client.post(
+        "/api/v1/faculty/face-detection",
+        headers=headers,
+        data={"session_id": f["sess_f2_open_id"]},
+        files={"image": ("test.jpg", b"not-used-because-auth-fails", "image/jpeg")},
+    )
+    assert cross.status_code == 403, cross.text
+    assert cross.json()["error"]["code"] == "SESSION_NOT_ASSIGNED_TO_FACULTY"
+
+    # 4. Unknown, cross-department, and cross-tenant sessions return 404 SESSION_NOT_FOUND
+    for inaccessible_id in (str(uuid.uuid4()), f["d2_sess_id"], f["f_sess_id"]):
+        not_found = await async_client.post(
+            "/api/v1/faculty/face-detection",
+            headers=headers,
+            data={"session_id": inaccessible_id},
+            files={"image": ("test.jpg", b"not-used", "image/jpeg")},
+        )
+        assert not_found.status_code == 404, not_found.text
+        assert not_found.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+    # 5. SCHEDULED, COMPLETED, and CANCELLED sessions return 409 SESSION_NOT_IN_PROGRESS
+    for non_active_id in (f["sess_f1_noatt_id"], str(comp_unfin_sess_id), f["sess_f1_cancel_id"]):
+        inactive = await async_client.post(
+            "/api/v1/faculty/face-detection",
+            headers=headers,
+            data={"session_id": non_active_id},
+            files={"image": ("test.jpg", b"not-used", "image/jpeg")},
+        )
+        assert inactive.status_code == 409, inactive.text
+        assert inactive.json()["error"]["code"] == "SESSION_NOT_IN_PROGRESS"
+
+    # 6. Finalized attendance returns 409 ATTENDANCE_ALREADY_FINALIZED
+    fin_res = await async_client.post(
+        "/api/v1/faculty/face-detection",
+        headers=headers,
+        data={"session_id": f["sess_f1_final_inprog_id"]},
+        files={"image": ("test.jpg", b"not-used", "image/jpeg")},
+    )
+    assert fin_res.status_code == 409, fin_res.text
+    assert fin_res.json()["error"]["code"] == "ATTENDANCE_ALREADY_FINALIZED"
+
+    # 7. Upload size > 10 MB rejected with 413 and unsupported MIME rejected with 422 on valid active session
+    oversized = b"x" * (settings.CLASSROOM_MAX_IMAGE_BYTES + 1024)
+    big_res = await async_client.post(
+        "/api/v1/faculty/face-detection",
+        headers=headers,
+        data={"session_id": str(open_sess_id)},
+        files={"image": ("huge.jpg", oversized, "image/jpeg")},
+    )
+    assert big_res.status_code == 413, big_res.text
+    assert big_res.json()["error"]["code"] == "IMAGE_TOO_LARGE"
+
+    bad_mime = await async_client.post(
+        "/api/v1/faculty/face-detection",
+        headers=headers,
+        data={"session_id": str(open_sess_id)},
+        files={"image": ("doc.pdf", valid_jpeg, "application/pdf")},
+    )
+    assert bad_mime.status_code == 422, bad_mime.text
+    assert bad_mime.json()["error"]["code"] == "UNSUPPORTED_IMAGE_TYPE"
+
+    # 8. Owned, active, unfinalized IN_PROGRESS session succeeds (HTTP 200)
+    ok_res = await async_client.post(
+        "/api/v1/faculty/face-detection",
+        headers=headers,
+        data={"session_id": str(open_sess_id)},
+        files={"image": ("classroom.jpg", valid_jpeg, "image/jpeg")},
+    )
+    assert ok_res.status_code == 200, ok_res.text
+    assert ok_res.json()["image_width"] == 320
+    assert ok_res.json()["image_height"] == 240
+
+
+@pytest.mark.asyncio
+async def test_faculty_profile_roster_trend_metadata_and_face_readiness(
+    async_client, migrator_conn, faculty_security_fixture
+):
+    f = faculty_security_fixture
+    tag = uuid.uuid4().hex[:6]
+    live_sess_id = uuid.uuid4()
+    live_att_id = uuid.uuid4()
+    live_rec1_id = uuid.uuid4()
+    live_rec2_id = uuid.uuid4()
+    stu2_uid = uuid.uuid4()
+    stu2_pid = uuid.uuid4()
+    slot_id = uuid.uuid4()
+
+    with migrator_conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO faculty_subject_allocations (id, department_id, faculty_id, subject_id, section_id, academic_term)
+            VALUES (%s, %s, %s, %s, %s, 'Term 2026')
+            ON CONFLICT DO NOTHING;
+            """,
+            (uuid.uuid4(), f["dept1_id"], f["fac1_pid"], f["subj1_id"], f["sec1_id"]),
+        )
+        cur.execute(
+            """
+            INSERT INTO users (id, institution_id, department_id, email, full_name, password_hash, is_active, is_demo_fixture)
+            VALUES (%s, %s, %s, %s, 'Student Two Unregistered', %s, true, false);
+            """,
+            (stu2_uid, f["inst_id"], f["dept1_id"], f"stu2.{tag}@fac39.edu", get_password_hash(f["password"])),
+        )
+        cur.execute("INSERT INTO user_roles (user_id, role) VALUES (%s, 'STUDENT');", (stu2_uid,))
+        cur.execute(
+            """
+            INSERT INTO student_profiles (id, user_id, department_id, section_id, roll_number, enrollment_number)
+            VALUES (%s, %s, %s, %s, %s, %s);
+            """,
+            (stu2_pid, stu2_uid, f["dept1_id"], f["sec1_id"], f"R39-2-{tag}", f"E39-2-{tag}"),
+        )
+        cur.execute(
+            "SELECT id FROM timetable_slots WHERE department_id = %s AND faculty_id = %s LIMIT 1;",
+            (f["dept1_id"], f["fac1_pid"]),
+        )
+        slot_id = cur.fetchone()["id"]
+        cur.execute(
+            """
+            INSERT INTO class_sessions (id, department_id, timetable_slot_id, actual_faculty_id, actual_room_id, session_date, status, ended_at, is_demo_fixture)
+            VALUES (%s, %s, %s, %s, %s, CURRENT_DATE, 'IN_PROGRESS', NULL, false);
+            """,
+            (live_sess_id, f["dept1_id"], slot_id, f["fac1_pid"], f["room1_id"]),
+        )
+        cur.execute(
+            """
+            INSERT INTO attendance_sessions (id, department_id, class_session_id, present_count, late_count, unverified_count, total_enrolled, is_finalized)
+            VALUES (%s, %s, %s, 0, 0, 2, 2, false);
+            """,
+            (live_att_id, f["dept1_id"], live_sess_id),
+        )
+        cur.execute(
+            """
+            INSERT INTO attendance_records (id, attendance_session_id, student_id, status, confidence_score, manual_override)
+            VALUES (%s, %s, %s, 'UNVERIFIED', NULL, false),
+                   (%s, %s, %s, 'UNVERIFIED', NULL, false);
+            """,
+            (live_rec1_id, live_att_id, f["stu_pid"], live_rec2_id, live_att_id, stu2_pid),
+        )
+        cur.execute(
+            """
+            INSERT INTO student_face_registrations (
+                id, institution_id, department_id, student_id, status, model_name,
+                embedding_dim, embedding_ciphertext, encryption_nonce, encryption_key_id,
+                consent_granted, consent_version, consented_at
+            )
+            VALUES (
+                %s, %s, %s, %s, 'REGISTERED', 'arcface-w600k-r50-onnx',
+                512, %s, %s, 'dev-aes256-v1',
+                true, '2026-phase1-v1', now()
+            )
+            ON CONFLICT (student_id) DO NOTHING;
+            """,
+            (uuid.uuid4(), f["inst_id"], f["dept1_id"], f["stu_pid"], b"enc-bytes", b"123456789012"),
+        )
+
+    fac1_token = await _login(async_client, f["inst_id"], f["emails"]["fac1"], f["password"])
+    stu_token = await _login(async_client, f["inst_id"], f["emails"]["stu"], f["password"])
+    fac1_h = {"Authorization": f"Bearer {fac1_token}"}
+    stu_h = {"Authorization": f"Bearer {stu_token}"}
+
+    # 1. Faculty profile & Student RBAC guard
+    prof = await async_client.get("/api/v1/faculty/profile", headers=fac1_h)
+    assert prof.status_code == 200, prof.text
+    pdata = prof.json()
+    assert pdata["email"] == f["emails"]["fac1"]
+    assert pdata["department_code"] == "D1"
+    assert len(pdata["allocated_subjects"]) >= 1
+    assert pdata["allocated_subjects"][0]["subject_code"] == "CS391"
+    assert (await async_client.get("/api/v1/faculty/profile", headers=stu_h)).status_code == 403
+
+    # 2. Assigned roster strictly scoped without contact/biometric fields
+    roster = await async_client.get("/api/v1/faculty/roster", headers=fac1_h)
+    assert roster.status_code == 200, roster.text
+    rdata = roster.json()
+    assert len(rdata["classes"]) >= 1
+    names = {s["full_name"] for s in rdata["classes"][0]["students"]}
+    assert {"Student One", "Student Two Unregistered"}.issubset(names)
+    stu_entry = rdata["classes"][0]["students"][0]
+    assert "email" not in stu_entry
+    assert "embedding_ciphertext" not in stu_entry
+
+    # 3. Dashboard trend ordered newest first and excludes CANCELLED session
+    dash = await async_client.get("/api/v1/faculty/dashboard", headers=fac1_h)
+    assert dash.status_code == 200
+    trend = dash.json()["attendance_trend"]
+    trend_ids = [t["session_id"] for t in trend]
+    assert f["sess_f1_cancel_id"] not in trend_ids
+    trend_dates = [t["session_date"] for t in trend]
+    assert trend_dates == sorted(trend_dates, reverse=True)
+
+    # 4. Attendance metadata separation & 0011-compliant boolean face_registered_ready
+    live_att = (await async_client.get(f"/api/v1/faculty/attendance/{live_sess_id}", headers=fac1_h)).json()
+    assert live_att["detected_faces_count"] is None
+    assert live_att["total_enrolled"] == 2
+    by_sid = {r["student_id"]: r for r in live_att["records"]}
+    assert by_sid[str(f["stu_pid"])]["face_registered_ready"] is True
+    assert by_sid[str(stu2_pid)]["face_registered_ready"] is False
+    assert "embedding_ciphertext" not in by_sid[str(f["stu_pid"])]
+    assert "encryption_key_id" not in by_sid[str(f["stu_pid"])]
+
+    final_att = (await async_client.get(f"/api/v1/faculty/attendance/{f['sess_f1_final_ended_id']}", headers=fac1_h)).json()
+    assert final_att["detected_faces_count"] is None
+    assert final_att["records"][0]["face_registered_ready"] is None

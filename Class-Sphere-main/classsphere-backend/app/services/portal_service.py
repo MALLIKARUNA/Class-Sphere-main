@@ -18,7 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import validate_uuid_input
+from app.core.database import set_class_session_context, validate_uuid_input
 from app.core.dependencies import AuthenticatedUser
 from app.core.exceptions import AppException, ConflictError, NotFoundError, PermissionDeniedError
 from app.services import audit_ledger_service
@@ -221,6 +221,40 @@ async def _authorize_session_staff_access(
         raise PermissionDeniedError(
             "You are not the assigned faculty for this class session",
             code="SESSION_NOT_ASSIGNED_TO_FACULTY",
+        )
+    return cs_row
+
+
+async def authorize_active_face_detection_session(
+    session: AsyncSession,
+    user: AuthenticatedUser,
+    session_id: str,
+) -> Dict[str, Any]:
+    """
+    Verifies staff ownership/RLS scope and enforces that the target session is
+    currently IN_PROGRESS and not finalized before Phase 2 face detection runs.
+    """
+    cs_row = await _authorize_session_staff_access(session, user, session_id)
+    is_finalized = bool(
+        await _scalar(
+            session,
+            """
+            SELECT COALESCE(BOOL_OR(is_finalized), FALSE)
+            FROM attendance_sessions
+            WHERE class_session_id = :session_id
+            """,
+            {"session_id": str(cs_row["id"])},
+        )
+    )
+    if is_finalized:
+        raise ConflictError(
+            "Attendance is already finalized for this class session.",
+            code="ATTENDANCE_ALREADY_FINALIZED",
+        )
+    if cs_row["status"] != "IN_PROGRESS":
+        raise ConflictError(
+            "Classroom face detection is permitted only while the class session is IN_PROGRESS.",
+            code="SESSION_NOT_IN_PROGRESS",
         )
     return cs_row
 
@@ -844,6 +878,7 @@ async def faculty_dashboard(session: AsyncSession, user: AuthenticatedUser) -> D
         LEFT JOIN subjects subj ON subj.id = ts.subject_id
         LEFT JOIN sections sec ON sec.id = ts.section_id
         WHERE cs.actual_faculty_id = :faculty_id
+          AND cs.status != 'CANCELLED'
         ORDER BY cs.session_date DESC, lower(ts.slot_minutes) DESC
         LIMIT 8
         """,
@@ -914,7 +949,7 @@ async def faculty_dashboard(session: AsyncSession, user: AuthenticatedUser) -> D
         },
         "classes": classes,
         "attendance_trend": trend,
-        "alerts": await list_incidents(session, limit=6),
+        "alerts": await list_incidents(session, limit=6, user=user),
     }
 
 
@@ -944,6 +979,171 @@ async def faculty_daily_overview(session: AsyncSession, user: AuthenticatedUser)
     return {"today": today, "classes": classes, "summary": {"sessions": len(classes)}}
 
 
+async def get_faculty_profile(session: AsyncSession, user: AuthenticatedUser) -> Dict[str, Any]:
+    """Returns verified profile details and allocated subjects for the authenticated faculty user."""
+    profile_rows = await _rows(
+        session,
+        """
+        SELECT fp.id, fp.employee_code, fp.designation, fp.max_weekly_hours, fp.is_active,
+               fp.department_id, d.name AS department_name, d.code AS department_code,
+               u.full_name, u.email
+        FROM faculty_profiles fp
+        JOIN users u ON u.id = fp.user_id
+        JOIN departments d ON d.id = fp.department_id
+        WHERE fp.user_id = :uid
+        """,
+        {"uid": str(user.id)},
+    )
+    if not profile_rows:
+        raise NotFoundError("No faculty profile is linked to this account", code="FACULTY_PROFILE_MISSING")
+    profile = profile_rows[0]
+
+    allocations = await _rows(
+        session,
+        """
+        SELECT subj.id AS subject_id, subj.code AS subject_code, subj.name AS subject_name,
+               subj.credits, sec.id AS section_id, sec.name AS section_name, fsa.academic_term
+        FROM faculty_subject_allocations fsa
+        JOIN subjects subj ON subj.id = fsa.subject_id
+        JOIN sections sec ON sec.id = fsa.section_id
+        WHERE fsa.faculty_id = :faculty_id
+          AND fsa.department_id = :department_id
+          AND subj.is_active IS TRUE
+          AND sec.is_active IS TRUE
+        ORDER BY fsa.academic_term DESC, subj.code, sec.name
+        """,
+        {"faculty_id": str(profile["id"]), "department_id": str(profile["department_id"])},
+    )
+    return {
+        "id": str(profile["id"]),
+        "full_name": profile["full_name"],
+        "email": profile["email"],
+        "employee_code": profile["employee_code"],
+        "designation": profile["designation"],
+        "max_weekly_hours": _i(profile["max_weekly_hours"]),
+        "is_active": bool(profile["is_active"]),
+        "department_id": str(profile["department_id"]),
+        "department_name": profile["department_name"],
+        "department_code": profile["department_code"],
+        "allocated_subjects": [
+            {
+                "subject_id": str(a["subject_id"]),
+                "subject_code": a["subject_code"],
+                "subject_name": a["subject_name"],
+                "credits": _i(a["credits"]),
+                "section_id": str(a["section_id"]),
+                "section_name": a["section_name"],
+                "academic_term": a["academic_term"],
+            }
+            for a in allocations
+        ],
+    }
+
+
+async def get_faculty_assigned_roster(session: AsyncSession, user: AuthenticatedUser) -> Dict[str, Any]:
+    """
+    Returns read-only student rosters strictly scoped to subjects and sections assigned
+    to the authenticated faculty member (via published timetable slots or active allocations).
+    Excludes private user contact fields and biometric registration records.
+    """
+    faculty = await resolve_faculty(session, user)
+    params = {
+        "faculty_id": str(faculty["id"]),
+        "department_id": str(faculty["department_id"]),
+    }
+    assignments = await _rows(
+        session,
+        """
+        SELECT DISTINCT subj.id AS subject_id, subj.code AS subject_code, subj.name AS subject_name,
+               sec.id AS section_id, sec.name AS section_name
+        FROM (
+            SELECT ts.subject_id, ts.section_id
+            FROM timetable_slots ts
+            JOIN timetable_versions tv ON tv.id = ts.timetable_version_id
+            WHERE ts.faculty_id = :faculty_id
+              AND ts.department_id = :department_id
+              AND tv.approval_status = 'PUBLISHED'
+            UNION
+            SELECT fsa.subject_id, fsa.section_id
+            FROM faculty_subject_allocations fsa
+            WHERE fsa.faculty_id = :faculty_id
+              AND fsa.department_id = :department_id
+        ) assigned
+        JOIN subjects subj ON subj.id = assigned.subject_id
+        JOIN sections sec ON sec.id = assigned.section_id
+        WHERE subj.is_active IS TRUE
+          AND sec.is_active IS TRUE
+        ORDER BY subj.code, sec.name
+        """,
+        params,
+    )
+    if not assignments:
+        return {
+            "faculty_id": str(faculty["id"]),
+            "classes": [],
+        }
+
+    student_rows = await _rows(
+        session,
+        """
+        SELECT sp.id AS student_id, sp.section_id, sp.roll_number, sp.enrollment_number,
+               sp.academic_status, u.full_name
+        FROM student_profiles sp
+        JOIN users u ON u.id = sp.user_id
+        WHERE sp.department_id = :department_id
+          AND sp.academic_status = 'ACTIVE'
+          AND u.is_active IS TRUE
+          AND sp.section_id IN (
+              SELECT ts.section_id
+              FROM timetable_slots ts
+              JOIN timetable_versions tv ON tv.id = ts.timetable_version_id
+              WHERE ts.faculty_id = :faculty_id
+                AND ts.department_id = :department_id
+                AND tv.approval_status = 'PUBLISHED'
+              UNION
+              SELECT fsa.section_id
+              FROM faculty_subject_allocations fsa
+              WHERE fsa.faculty_id = :faculty_id
+                AND fsa.department_id = :department_id
+          )
+        ORDER BY sp.roll_number
+        """,
+        params,
+    )
+    students_by_section: Dict[str, List[Dict[str, Any]]] = {}
+    for row in student_rows:
+        sec_key = str(row["section_id"])
+        students_by_section.setdefault(sec_key, []).append(
+            {
+                "student_id": str(row["student_id"]),
+                "full_name": row["full_name"],
+                "roll_number": row["roll_number"],
+                "enrollment_number": row["enrollment_number"],
+                "academic_status": row["academic_status"],
+            }
+        )
+
+    classes = []
+    for item in assignments:
+        sec_key = str(item["section_id"])
+        sec_students = students_by_section.get(sec_key, [])
+        classes.append(
+            {
+                "subject_id": str(item["subject_id"]),
+                "subject_code": item["subject_code"],
+                "subject_name": item["subject_name"],
+                "section_id": sec_key,
+                "section_name": item["section_name"],
+                "total_enrolled": len(sec_students),
+                "students": sec_students,
+            }
+        )
+    return {
+        "faculty_id": str(faculty["id"]),
+        "classes": classes,
+    }
+
+
 async def faculty_alerts(session: AsyncSession, user: AuthenticatedUser) -> Dict[str, Any]:
     faculty = await resolve_faculty(session, user)
     rows = await _rows(
@@ -958,10 +1158,11 @@ async def faculty_alerts(session: AsyncSession, user: AuthenticatedUser) -> Dict
         LEFT JOIN timetable_slots ts ON ts.id = cs.timetable_slot_id
         LEFT JOIN subjects subj ON subj.id = ts.subject_id
         WHERE a.status IN ('ACTIVE', 'ACKNOWLEDGED')
+          AND (a.class_session_id IS NULL OR cs.actual_faculty_id = :faculty_id)
         ORDER BY a.created_at DESC
         LIMIT 25
         """,
-        {},
+        {"faculty_id": str(faculty["id"])},
     )
     alerts = [
         {
@@ -980,7 +1181,7 @@ async def faculty_alerts(session: AsyncSession, user: AuthenticatedUser) -> Dict
         }
         for r in rows
     ]
-    return {"faculty_id": str(faculty["id"]), "alerts": alerts, "incidents": await list_incidents(session, limit=25)}
+    return {"faculty_id": str(faculty["id"]), "alerts": alerts, "incidents": await list_incidents(session, limit=25, user=user)}
 
 
 async def class_log(session: AsyncSession, user: AuthenticatedUser, session_id: str) -> Dict[str, Any]:
@@ -1048,6 +1249,25 @@ async def attendance_session_detail(
         """,
         {"att_id": str(att_id)},
     )
+    live_unfinalized = item["status"] == "IN_PROGRESS" and not bool(header[0]["is_finalized"])
+    ready_student_ids: Optional[set[str]] = None
+    if live_unfinalized:
+        if user.role == "FACULTY":
+            await set_class_session_context(session, session_id)
+        ready_rows = await _rows(
+            session,
+            """
+            SELECT sfr.student_id
+            FROM student_face_registrations sfr
+            JOIN attendance_records ar ON ar.student_id = sfr.student_id
+            WHERE ar.attendance_session_id = :att_id
+              AND sfr.status = 'REGISTERED'
+              AND sfr.consent_granted IS TRUE
+            """,
+            {"att_id": str(att_id)},
+        )
+        ready_student_ids = {str(reg["student_id"]) for reg in ready_rows}
+
     return {
         "id": str(att_id),
         "class_session_id": item["id"],
@@ -1058,7 +1278,7 @@ async def attendance_session_detail(
         "status": "FINALIZED" if header[0]["is_finalized"] else ("ACTIVE" if item["status"] == "IN_PROGRESS" else "CLOSED"),
         "started_at": _iso(header[0]["started_at"]),
         "closed_at": _iso(header[0]["ended_at"] or header[0]["finalized_at"]),
-        "detected_faces_count": item["total_enrolled"],
+        "detected_faces_count": None,
         "verified_matches_count": item["present_count"] + item["late_count"],
         "pending_reviews_count": 0 if header[0]["is_finalized"] else item["unverified_count"],
         "present_count": item["present_count"],
@@ -1077,6 +1297,11 @@ async def attendance_session_detail(
                 "confidence_score": _f(r["confidence_score"]) if r["confidence_score"] is not None else None,
                 "verified_by_photo": r["confidence_score"] is not None,
                 "manual_override": bool(r["manual_override"]),
+                "face_registered_ready": (
+                    str(r["student_id"]) in ready_student_ids
+                    if ready_student_ids is not None
+                    else None
+                ),
                 "marked_at": _iso(r["created_at"]),
             }
             for r in records
@@ -2363,10 +2588,21 @@ async def mark_all_notifications_read(session: AsyncSession, user: Authenticated
 # ---------------------------------------------------------------------------
 
 
-async def list_incidents(session: AsyncSession, limit: int = 50) -> List[Dict[str, Any]]:
+async def list_incidents(
+    session: AsyncSession,
+    limit: int = 50,
+    user: Optional[AuthenticatedUser] = None,
+) -> List[Dict[str, Any]]:
+    alert_where = ""
+    alert_params: Dict[str, Any] = {"limit": limit}
+    if user is not None and user.role == "FACULTY":
+        faculty = await resolve_faculty(session, user)
+        alert_where = "WHERE (a.class_session_id IS NULL OR cs.actual_faculty_id = :faculty_id)"
+        alert_params["faculty_id"] = str(faculty["id"])
+
     alerts = await _rows(
         session,
-        """
+        f"""
         SELECT a.id, a.alert_code, a.severity, a.status, a.title, a.description, a.created_at,
                a.class_session_id, room.room_number, subj.name AS subject_name
         FROM alerts a
@@ -2374,10 +2610,11 @@ async def list_incidents(session: AsyncSession, limit: int = 50) -> List[Dict[st
         LEFT JOIN classrooms room ON room.id = cs.actual_room_id
         LEFT JOIN timetable_slots ts ON ts.id = cs.timetable_slot_id
         LEFT JOIN subjects subj ON subj.id = ts.subject_id
+        {alert_where}
         ORDER BY a.created_at DESC
         LIMIT :limit
         """,
-        {"limit": limit},
+        alert_params,
     )
     sos = await _rows(
         session,
@@ -2454,6 +2691,13 @@ ALLOWED_INCIDENT_TRANSITIONS = {
 }
 
 
+_FACULTY_RESTRICTED_SOS_TARGETS = {
+    "EXTERNAL_HANDOFF_PENDING",
+    "EXTERNAL_HANDOFF_CONFIRMED",
+    "CAMPUS_RESOLVED",
+}
+
+
 async def transition_incident(
     session: AsyncSession,
     user: AuthenticatedUser,
@@ -2480,16 +2724,34 @@ async def transition_incident(
             f"Unsupported target status '{normalized_target}' for {source} incident.",
             code="INVALID_INCIDENT_STATUS",
         )
+    if user.role == "FACULTY" and source == "SOS" and normalized_target in _FACULTY_RESTRICTED_SOS_TARGETS:
+        raise PermissionDeniedError(
+            "Faculty cannot perform HOD or Admin SOS governance transitions such as external handoff or campus resolution.",
+            code="FACULTY_SOS_GOVERNANCE_RESTRICTED",
+        )
     allowed_previous = source_transitions[normalized_target]
 
     if source == "ALERT":
         rows = await _rows(
             session,
-            "SELECT id, status, alert_code FROM alerts WHERE id = :id FOR UPDATE",
+            """
+            SELECT a.id, a.status, a.alert_code, a.class_session_id, cs.actual_faculty_id
+            FROM alerts a
+            LEFT JOIN class_sessions cs ON cs.id = a.class_session_id
+            WHERE a.id = :id
+            FOR UPDATE OF a
+            """,
             {"id": incident_id},
         )
         if not rows:
             raise NotFoundError("Alert not found", code="ALERT_NOT_FOUND")
+        if user.role == "FACULTY" and rows[0]["class_session_id"] is not None:
+            faculty = await resolve_faculty(session, user)
+            if str(rows[0]["actual_faculty_id"]) != str(faculty["id"]):
+                raise PermissionDeniedError(
+                    "Faculty may only action alerts belonging to their own class sessions.",
+                    code="ALERT_SESSION_NOT_OWNED",
+                )
         current = str(rows[0]["status"]).upper()
         if current not in allowed_previous:
             raise ConflictError(
@@ -2644,11 +2906,23 @@ async def get_incident_history(
     else:
         parent = await _rows(
             session,
-            "SELECT id FROM alerts WHERE id = :id",
+            """
+            SELECT a.id, a.class_session_id, cs.actual_faculty_id
+            FROM alerts a
+            LEFT JOIN class_sessions cs ON cs.id = a.class_session_id
+            WHERE a.id = :id
+            """,
             {"id": normalized_id},
         )
         if not parent:
             raise NotFoundError("Alert not found", code="ALERT_NOT_FOUND")
+        if user.role == "FACULTY" and parent[0]["class_session_id"] is not None:
+            faculty = await resolve_faculty(session, user)
+            if str(parent[0]["actual_faculty_id"]) != str(faculty["id"]):
+                raise PermissionDeniedError(
+                    "Faculty may only view history for alerts belonging to their own class sessions.",
+                    code="ALERT_SESSION_NOT_OWNED",
+                )
         rows = await _rows(
             session,
             """

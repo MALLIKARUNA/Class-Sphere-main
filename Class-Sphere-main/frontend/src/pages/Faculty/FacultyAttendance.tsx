@@ -26,6 +26,7 @@ export const FacultyAttendance: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { data: today, refetch: refetchToday } = useApiQuery(() => facultyApi.getTodayClasses(), []);
+  const { data: dashboard, refetch: refetchDashboard } = useApiQuery(() => facultyApi.getDashboard(), []);
   const { data: initialDisputes, refetch: refetchDisputeSummary } = useApiQuery(
     () => facultyApi.getDisputes({ limit: 1 }),
     []
@@ -47,12 +48,22 @@ export const FacultyAttendance: React.FC = () => {
     ? effectiveCounts.submitted + effectiveCounts.under_review
     : 0;
 
+  const todayClasses = today?.classes ?? [];
+  const startedTodayClasses = todayClasses.filter(
+    (c) => c.attendance_taken || c.status === 'IN_PROGRESS' || c.status === 'COMPLETED'
+  );
+  const todaySessionIds = new Set(todayClasses.map((c) => c.session_id ?? c.id));
+  const recentSessions = (dashboard?.attendance_trend ?? []).filter(
+    (item) => !todaySessionIds.has(item.session_id)
+  );
+
   useEffect(() => {
     const paramId = searchParams.get('sessionId');
     if (paramId && paramId !== sessionId) {
       setSessionId(paramId);
-    } else if (!sessionId && today?.classes.length) {
-      const live = today.classes.find((c) => c.status === 'IN_PROGRESS') ?? today.classes[0];
+    } else if (!sessionId && startedTodayClasses.length > 0) {
+      const live =
+        startedTodayClasses.find((c) => c.status === 'IN_PROGRESS') ?? startedTodayClasses[0];
       setSessionId(live.session_id ?? live.id);
     }
   }, [today, sessionId, searchParams]);
@@ -61,8 +72,16 @@ export const FacultyAttendance: React.FC = () => {
     sessionId ? `${path}?sessionId=${encodeURIComponent(sessionId)}` : path;
 
   const startableSlots = today?.startable_slots ?? [];
-  const unstartedClasses = (today?.classes ?? []).filter(
+  const unstartedClasses = todayClasses.filter(
     (c) => !c.attendance_taken && c.status !== 'COMPLETED' && c.status !== 'CANCELLED'
+  );
+
+  const selectedClass = todayClasses.find((c) => (c.session_id ?? c.id) === sessionId) ?? null;
+  const selectedIsUnstartedScheduled = Boolean(
+    selectedClass &&
+      !selectedClass.attendance_taken &&
+      selectedClass.status !== 'COMPLETED' &&
+      selectedClass.status !== 'CANCELLED'
   );
 
   const handleStartSession = async (
@@ -73,7 +92,7 @@ export const FacultyAttendance: React.FC = () => {
     setActionError(null);
     try {
       const opened = await attendanceApi.startSession(payload);
-      await refetchToday();
+      await Promise.all([refetchToday(), refetchDashboard()]);
       setSessionId(opened.class_session_id);
       setSearchParams({ sessionId: opened.class_session_id }, { replace: true });
     } catch (err: any) {
@@ -86,12 +105,21 @@ export const FacultyAttendance: React.FC = () => {
   const { data, loading, error, refetch } = useApiQuery(
     () => attendanceApi.getSession(sessionId),
     [sessionId],
-    { enabled: !!sessionId }
+    { enabled: Boolean(sessionId) && !selectedIsUnstartedScheduled }
   );
 
-  const session = data;
-  const selectedClass = today?.classes.find((c) => (c.session_id ?? c.id) === sessionId) ?? null;
-  const finalized = session?.status === 'FINALIZED' || session?.is_finalized;
+  const session =
+    selectedIsUnstartedScheduled ||
+    !sessionId ||
+    Boolean(error) ||
+    data?.class_session_id !== sessionId
+      ? null
+      : data;
+  const finalized = Boolean(
+    session?.status === 'FINALIZED' ||
+      session?.is_finalized ||
+      selectedClass?.status === 'COMPLETED'
+  );
   const rawSessionStatus =
     selectedClass?.status ??
     (session?.status === 'ACTIVE' ? 'IN_PROGRESS' : session?.status);
@@ -123,7 +151,7 @@ export const FacultyAttendance: React.FC = () => {
     try {
       await attendanceApi.finalizeSession(session.class_session_id);
       setConfirmFinalize(false);
-      refetch();
+      await Promise.all([refetch(), refetchToday(), refetchDashboard()]);
     } catch (err: any) {
       setActionError(err?.response?.data?.error?.message ?? 'The session could not be finalized.');
     } finally {
@@ -256,10 +284,10 @@ export const FacultyAttendance: React.FC = () => {
         </SurfacePanel>
       )}
 
-      {activeView === 'session' && today && today.classes.length > 1 && (
-        <div className="flex items-center gap-2">
+      {activeView === 'session' && (todayClasses.length > 0 || recentSessions.length > 0) && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <label className="text-xs text-text-secondary shrink-0" htmlFor="session-select">
-            Session
+            {todayClasses.length > 0 ? 'Session' : 'Recent Sessions (Read-Only When Finalized)'}
           </label>
           <select
             id="session-select"
@@ -273,11 +301,33 @@ export const FacultyAttendance: React.FC = () => {
             }}
             className="w-full h-10 bg-surface-deep text-text-primary text-xs rounded-xl border border-input-border px-3 focus-ring"
           >
-            {today.classes.map((c) => (
-              <option key={c.id} value={c.session_id ?? c.id}>
-                {c.scheduled_time} · {c.subject_code} · {c.section_name} · {c.status}
-              </option>
-            ))}
+            <option value="">
+              {todayClasses.length > 0
+                ? 'Select a lecture session...'
+                : 'Select a recent historical session to inspect...'}
+            </option>
+            {todayClasses.length > 0 && (
+              <optgroup label="Today's Lectures">
+                {todayClasses.map((c) => (
+                  <option key={c.id} value={c.session_id ?? c.id}>
+                    {c.scheduled_time} · {c.subject_code} · {c.section_name} · {c.status}
+                    {!c.attendance_taken && c.status !== 'COMPLETED' && c.status !== 'CANCELLED'
+                      ? ' (Not Started)'
+                      : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {recentSessions.length > 0 && (
+              <optgroup label="Recent Sessions (Historical / Read-Only When Finalized)">
+                {recentSessions.map((t) => (
+                  <option key={t.session_id} value={t.session_id}>
+                    {t.session_date} · {t.subject_code} · {t.section_name ?? '—'} ·{' '}
+                    {t.present + t.late}/{t.total_enrolled} recorded
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </div>
       )}
@@ -324,6 +374,7 @@ export const FacultyAttendance: React.FC = () => {
         onRosterApplied={() => {
           refetch();
           refetchToday();
+          refetchDashboard();
         }}
       />
 
@@ -333,10 +384,91 @@ export const FacultyAttendance: React.FC = () => {
         </p>
       )}
 
-      {loading && <LoadingState label="Loading session roster..." />}
-      {!loading && error && <ErrorState message={error} onRetry={refetch} />}
-      {!loading && !error && !session && (
-        <EmptyState title="No session selected" description="Choose one of today's lectures to see its roster." />
+      {selectedIsUnstartedScheduled && selectedClass && (
+        <SurfacePanel variant="deep" className="p-6 border border-teal/30 bg-teal/5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <StatusPill variant="warning" label="SCHEDULED · NOT STARTED" />
+                <span className="text-xs font-mono text-text-muted">
+                  {selectedClass.scheduled_time} – {selectedClass.scheduled_end}
+                </span>
+              </div>
+              <h3 className="text-base font-bold text-text-primary">
+                {selectedClass.subject_name} ({selectedClass.subject_code}) · Section{' '}
+                {selectedClass.section_name ?? '—'}
+              </h3>
+              <p className="text-xs text-text-secondary">
+                Attendance has not been opened for this scheduled class yet. Start the session to initialize the
+                UNVERIFIED roster before running review.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              isLoading={startingKey === selectedClass.id}
+              onClick={() =>
+                handleStartSession(selectedClass.id, {
+                  class_session_id: selectedClass.session_id ?? selectedClass.id,
+                })
+              }
+              leftIcon={<Play className="w-4 h-4" />}
+              className="shrink-0"
+            >
+              Start Session
+            </Button>
+          </div>
+        </SurfacePanel>
+      )}
+
+      {!selectedIsUnstartedScheduled && loading && <LoadingState label="Loading session roster..." />}
+      {!selectedIsUnstartedScheduled && !loading && error && (
+        <ErrorState message={error} onRetry={refetch} />
+      )}
+      {!selectedIsUnstartedScheduled && !loading && !error && !session && (
+        todayClasses.length === 0 && recentSessions.length > 0 ? (
+          <SurfacePanel variant="deep" className="p-6 border border-glass-border space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-text-primary">
+                No lectures scheduled today — Recent Sessions Available
+              </h3>
+              <p className="text-xs text-text-secondary">
+                Select a recent session from the dropdown above or below to inspect its roster and metrics.
+                Finalized sessions remain read-only.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {recentSessions.slice(0, 6).map((t) => (
+                <button
+                  key={t.session_id}
+                  type="button"
+                  onClick={() => {
+                    setSessionId(t.session_id);
+                    setSearchParams({ sessionId: t.session_id }, { replace: true });
+                    setOverridingId(null);
+                    setActionError(null);
+                  }}
+                  className="p-3 rounded-xl bg-surface-raised border border-glass-border hover:border-teal/40 text-left transition-colors flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-text-primary truncate">
+                      {t.subject_code} · {t.subject_name} ({t.section_name ?? '—'})
+                    </div>
+                    <div className="text-[11px] text-text-muted font-mono mt-0.5">
+                      {t.session_date} · {t.present + t.late}/{t.total_enrolled} recorded ({t.attendance_percentage}%)
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-semibold text-teal shrink-0">Inspect →</span>
+                </button>
+              ))}
+            </div>
+          </SurfacePanel>
+        ) : (
+          <EmptyState
+            title="No session selected"
+            description="Choose one of today's lectures or start an available session to see its roster."
+          />
+        )
       )}
 
       {!loading && !error && session && (
@@ -377,7 +509,7 @@ export const FacultyAttendance: React.FC = () => {
                 { label: 'Late', value: session.late_count, tone: 'text-amber-800' },
                 { label: 'Unverified', value: session.unverified_count, tone: 'text-rose-700' },
                 { label: 'Absent', value: session.absent_count, tone: 'text-text-muted' },
-                { label: 'Enrolled roster', value: session.detected_faces_count, tone: 'text-teal' },
+                { label: 'Enrolled roster', value: session.total_enrolled, tone: 'text-teal' },
               ].map((item) => (
                 <div key={item.label} className="p-3 rounded-xl bg-surface-raised border border-glass-border">
                   <span className={`text-2xl font-bold font-mono block ${item.tone}`}>{item.value}</span>
@@ -419,6 +551,7 @@ export const FacultyAttendance: React.FC = () => {
                     <tr className="border-b border-glass-border text-text-muted font-mono uppercase text-[11px]">
                       <th className="py-3 px-3 font-semibold">Student</th>
                       <th className="py-3 px-3 font-semibold">Roll</th>
+                      <th className="py-3 px-3 font-semibold">Face Readiness</th>
                       <th className="py-3 px-3 font-semibold">Status</th>
                       <th className="py-3 px-3 font-semibold">Match</th>
                       <th className="py-3 px-3 font-semibold text-right">Correct</th>
@@ -430,6 +563,19 @@ export const FacultyAttendance: React.FC = () => {
                         <tr className="hover:bg-surface-raised/40 text-text-secondary">
                           <td className="py-3 px-3 font-semibold text-text-primary">{record.student_name}</td>
                           <td className="py-3 px-3 font-mono text-text-muted">{record.roll_number}</td>
+                          <td className="py-3 px-3 font-mono">
+                            {record.face_registered_ready === true ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 border border-emerald-500/25">
+                                Face Ready
+                              </span>
+                            ) : record.face_registered_ready === false ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-surface-raised text-text-muted border border-glass-border">
+                                Not Registered
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-text-muted">—</span>
+                            )}
+                          </td>
                           <td className="py-3 px-3">
                             <div className="flex items-center gap-2">
                               <StatusPill variant={statusVariant(record.status)} label={record.status} />
@@ -469,7 +615,7 @@ export const FacultyAttendance: React.FC = () => {
 
                         {overridingId === record.id && !finalized && (
                           <tr className="bg-surface-raised/60">
-                            <td colSpan={5} className="px-3 py-3">
+                            <td colSpan={6} className="px-3 py-3">
                               <div className="flex flex-col sm:flex-row sm:items-end gap-2">
                                 <div>
                                   <label className="text-[10px] font-mono uppercase text-text-muted block mb-1">New status</label>

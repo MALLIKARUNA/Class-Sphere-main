@@ -35,7 +35,7 @@ async def list_incidents(
     user: AuthenticatedUser = Depends(require_staff),
     session: AsyncSession = Depends(get_authenticated_db_session),
 ) -> List[Dict[str, Any]]:
-    return await portal_service.list_incidents(session, limit=limit)
+    return await portal_service.list_incidents(session, limit=limit, user=user)
 
 
 @router.get("/{incident_id}/history", summary="Incident transition history")

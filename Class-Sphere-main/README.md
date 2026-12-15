@@ -149,11 +149,32 @@ Covers schema/extensions, timetable collisions, multi-tenant RLS, demo-fixture i
 ```bash
 cd classsphere-backend
 .\.venv\Scripts\python.exe scripts/calibrate_biometric_thresholds.py --dataset-dir /path/to/labeled_faces
+.\.venv\Scripts\python.exe scripts/calibrate_biometric_thresholds.py --dataset-dir /path/to/labeled_faces --group-annotations group_annotations.json
 ```
 
 Expected dataset layout under `--dataset-dir`:
 - `enrolled/<student_key>/*.jpg|png|webp` — one or more reference portraits per enrolled student (centroid-averaged per `<student_key>`).
-- `probes/<student_key>/*.jpg|png|webp` — one or more probe portraits per known student (optional `probes/unknown/` folder for impostor probes).
+- `probes/<student_key>/*.jpg|png|webp` — one or more probe photos per known student (optional `probes/unknown/` folder for impostor probes; defaults to `--probe-mode classroom`, or pass `--probe-mode portrait`).
+- Optional `--group-annotations <file.json>` — evaluates multi-face classroom group photographs via YOLO -> ROI YuNet -> ArcFace + 1:1 Hungarian assignment using the JSON schema:
+
+```json
+{
+  "photos": [
+    {
+      "image": "group_photos/room1.jpg",
+      "faces": [
+        { "student_key": "stu_01", "bbox": [120, 80, 96, 96] },
+        { "student_key": "stu_02", "point": [340, 130] },
+        { "student_key": "unknown", "bbox": [520, 90, 90, 90] }
+      ]
+    }
+  ]
+}
+```
+
+- `image`: path to the group photograph (absolute, or relative to `--dataset-dir` or the annotation file's directory).
+- `student_key`: matches an `enrolled/<student_key>` directory for enrolled students, or any unenrolled label (such as `"unknown"`) for impostors.
+- `bbox` (`[x, y, w, h]`) or `point` (`[x, y]`): pixel coordinates in the original image matching a detected face (`bbox` uses IoU >= 0.20 and takes precedence if both are provided; `point` matches a containing YOLO box closest to center).
 
 Reports TAR/FRR/FAR distributions cleanly labeled `UNVALIDATED_OFFLINE_REPORT` without modifying runtime flags (`BIOMETRIC_IDENTIFICATION_ENABLED` or `BIOMETRIC_THRESHOLDS_CALIBRATED`) or database records.
 

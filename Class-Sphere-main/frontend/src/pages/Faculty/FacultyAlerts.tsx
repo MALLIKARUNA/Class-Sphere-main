@@ -20,16 +20,30 @@ export const FacultyAlerts: React.FC = () => {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const alerts = data?.alerts ?? [];
+  const isClosedStatus = (status: string) => status === 'RESOLVED' || status === 'CAMPUS_RESOLVED';
+  const merged = [...(data?.alerts ?? []), ...(data?.incidents ?? [])]
+    .filter(
+      (item, index, all) =>
+        all.findIndex((other) => other.source === item.source && other.id === item.id) === index
+    )
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+  const alerts = merged;
+  const openCount = alerts.filter((a) => !isClosedStatus(a.status)).length;
   const visible = filter === 'ALL' ? alerts : alerts.filter((a) => a.severity === filter);
   const countBy = (severity: string) => alerts.filter((a) => a.severity === severity).length;
 
-  const runAction = async (action: 'acknowledge' | 'resolve', incidentId: string, source: 'ALERT' | 'SOS') => {
+  const runAction = async (
+    action: 'acknowledge' | 'escalate' | 'resolve',
+    incidentId: string,
+    source: 'ALERT' | 'SOS'
+  ) => {
     setPendingId(incidentId);
     setActionError(null);
     try {
       if (action === 'acknowledge') {
         await incidentApi.acknowledge(incidentId, undefined, source);
+      } else if (action === 'escalate') {
+        await incidentApi.escalate(incidentId, undefined, source);
       } else {
         await incidentApi.dismiss(incidentId, undefined, source);
       }
@@ -73,7 +87,7 @@ export const FacultyAlerts: React.FC = () => {
           </div>
         </div>
         <span className="text-[10px] font-mono uppercase px-2.5 py-1 rounded bg-surface-raised border border-glass-border text-teal shrink-0">
-          {alerts.length} open incident{alerts.length === 1 ? '' : 's'}
+          {openCount} open · {alerts.length} total
         </span>
       </div>
 
@@ -137,7 +151,13 @@ export const FacultyAlerts: React.FC = () => {
                 </div>
 
                 <StatusPill
-                  variant={item.status === 'RESOLVED' ? 'present' : item.status === 'ACKNOWLEDGED' ? 'late' : 'danger'}
+                  variant={
+                    isClosedStatus(item.status)
+                      ? 'present'
+                      : item.status === 'ACKNOWLEDGED' || item.status === 'ESCALATION_REQUESTED'
+                      ? 'late'
+                      : 'danger'
+                  }
                   label={item.status}
                 />
               </div>
@@ -163,7 +183,7 @@ export const FacultyAlerts: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-end sm:items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
                   {(item.status === 'ACTIVE' || item.status === 'REPORTED') && (
                     <Button
                       variant="secondary"
@@ -174,7 +194,7 @@ export const FacultyAlerts: React.FC = () => {
                       {pendingId === item.id ? 'Acknowledging…' : 'Acknowledge'}
                     </Button>
                   )}
-                  {item.status !== 'RESOLVED' && item.status !== 'CAMPUS_RESOLVED' && (
+                  {item.source === 'ALERT' && !isClosedStatus(item.status) && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -185,7 +205,22 @@ export const FacultyAlerts: React.FC = () => {
                       {pendingId === item.id ? 'Resolving…' : 'Resolve'}
                     </Button>
                   )}
-                  {(item.status === 'RESOLVED' || item.status === 'CAMPUS_RESOLVED') && (
+                  {item.source === 'SOS' && (item.status === 'REPORTED' || item.status === 'ACKNOWLEDGED') && (
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={pendingId === item.id}
+                      onClick={() => runAction('escalate', item.id, item.source)}
+                    >
+                      {pendingId === item.id ? 'Escalating…' : 'Escalate to HOD'}
+                    </Button>
+                  )}
+                  {item.source === 'SOS' && !isClosedStatus(item.status) && (
+                    <span className="text-[11px] font-mono text-text-muted">
+                      HOD / governance closes SOS
+                    </span>
+                  )}
+                  {isClosedStatus(item.status) && (
                     <span className="text-xs font-mono text-emerald-700 flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Closed
                     </span>

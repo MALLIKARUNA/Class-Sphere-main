@@ -941,6 +941,7 @@ class ClassroomIdentificationService:
                   AND u.is_active IS TRUE
                   AND sfr.consent_granted IS TRUE
                   AND sfr.status = 'REGISTERED'
+                  AND sfr.model_name = :model_name
                 ORDER BY sp.id ASC
                 """
             ),
@@ -948,6 +949,7 @@ class ClassroomIdentificationService:
                 "institution_id": current_user.institution_id,
                 "department_id": current_user.department_id,
                 "section_id": section_id,
+                "model_name": settings.ARCFACE_MODEL_NAME,
             },
         )
         gallery_rows = gallery_res.mappings().all()
